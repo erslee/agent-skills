@@ -1,6 +1,6 @@
 ---
 name: dev-pipeline
-description: Full engineering pipeline for a coding task — research, a solution proposal approved by the user, decomposition into subtasks approved task by task, implementation, test + verification with a fix-loop, commit and push via the commit skill, then an optional code review on request. Invoke for any non-trivial coding task (new feature, bug fix, refactor, migration) that changes code, in any git repo. Do not invoke for pure Q&A, explanations, or read-only exploration with no code changes intended.
+description: Full engineering pipeline for a coding task — research, a solution proposal approved by the user, decomposition into subtasks approved task by task, then either an interactive run (per task, the user chooses classical inline work or Codex via codex:rescue with a chosen effort) or an automatic run (all questions up front: who implements/reviews/fixes — Claude or Codex — and at what effort, optional UI check, commit; then implement→review per task, whole-diff review, fixes, optional UI check, and a final review that must pass), test + verification with a fix-loop, commit and push via the commit skill, then an optional code review on request. Invoke for any non-trivial coding task (new feature, bug fix, refactor, migration) that changes code, in any git repo. Do not invoke for pure Q&A, explanations, or read-only exploration with no code changes intended.
 disable-model-invocation: false
 ---
 
@@ -18,6 +18,15 @@ Every fresh agent starts cold: it re-derives context you already have (research 
 
 Rule of thumb: if writing the agent's prompt takes about as long as doing the subtask, do it yourself. When you want isolation but the work depends on conversation context, prefer `subagent_type: "fork"` — it inherits your full context, avoiding the cold start.
 
+## Keep the Mac awake
+
+Long runs (implementation, Codex tasks, reviews, test suites) must not be cut off by the laptop sleeping. On macOS (`command -v caffeinate` succeeds), start `caffeinate` once the pipeline begins real work — right after the run mode is chosen in 2.6 — and keep it running until the pipeline ends:
+
+- **Start:** Bash with `run_in_background: true`, command `caffeinate -ims`. Note the background task id. Don't start a second one if it's already running.
+  - `-i` blocks idle sleep, `-m` blocks disk sleep, `-s` blocks system sleep while on AC power. The display may still turn off; that's fine.
+- **Stop:** when the pipeline finishes (after the commit or the final report), when the user aborts, or when the run stops to wait on the user for a long decision, stop the task with `TaskStop` (fallback: `pkill -x caffeinate` only if you started it and lost its id). Restart it when work resumes.
+- Skip silently on non-macOS. Closing the lid on battery still sleeps the machine; mention this once in the run-mode status line.
+
 ## 0. Scope check
 
 Skip this whole skill if the request has no code to write or change: pure questions, explanations, reading/searching code to answer something, or a single trivial edit (rename a variable, fix a typo, tweak a string) that doesn't warrant research/tests/review overhead. Just do those directly.
@@ -33,6 +42,8 @@ Before any research or design, learn how this repo wants code to be written. Eve
 Check, in this order, and stop once the picture is clear:
 
 1. **Written rules** — `CLAUDE.md` / `AGENTS.md` (root and nearest to the target files), `CONTRIBUTING*`, `README` architecture sections, `docs/adr/` or other decision records, style guides.
+   - **`conventions.md`** — always look for one, matching the name case-insensitively: `find . -iname 'conventions.md' -not -path '*/node_modules/*' -not -path '*/.git/*'`. Read every match at the repo root, in `docs/`, or in a directory that contains the target files or one of their parents. Its rules are binding for both writing and reviewing code. When there are several, the one nearest to a file wins for that file. If it contradicts `CLAUDE.md`/`AGENTS.md`, flag the conflict to the user instead of picking one silently.
+   - Pass the paths of the `conventions.md` files you found to every implementer and reviewer: `principal-developer`, `code-reviewer`, and Codex prompts. Each must read them before it writes or reviews code. Don't pass only a summary.
 2. **Enforced rules** — linter/formatter/typecheck configs (`eslint`, `ruff`, `golangci`, `tsconfig` strictness, import-boundary rules), test setup, CI checks.
 3. **Implicit rules** — read 2–3 existing modules closest to the change: layering (where transport, domain, data, UI live), dependency direction, error handling, naming, file/module size, how features are composed (DI, hooks, services, plain functions), how tests are structured.
 
@@ -103,7 +114,92 @@ Rules:
 - If the user changes a task, re-show it before continuing; if the change affects later tasks, re-show those too.
 - If implementation later turns out to need a file that wasn't in the approved list, stop and tell the user before touching it.
 
+## 2.6 Choose the run mode
+
+Right after the task plan is approved, ask with `AskUserQuestion`:
+
+- **Interactive (step by step)**: the default flow below (steps 3–7). Questions come up as each task starts, and you check in between stages.
+- **Automatic**: every question is asked now, up front. Then the whole loop runs end to end without check-ins: implement and review each task, review all the code, fix, optionally check the UI, fix, and finish with a final review that must pass. See step 2.7.
+
+## 2.7 Automatic mode
+
+### 2.7.1 Ask everything up front
+
+Ask once, before any code is written, using as few `AskUserQuestion` calls as possible (up to 4 questions per call). Record the answers as the **run config** and show it back to the user in a compact table before starting.
+
+1. **Who does what.** For each role, ask whether Claude or Codex does it. Offer Codex only when the plugin is installed (see 3.0); otherwise every role is Claude and you don't ask.
+   - **Implementer**: one answer for all tasks, or per task when the plan has tasks of very different size or risk. When the `local-dev` skill is set up (`~/.config/local-dev/config.json` exists), also offer **local models**: each task's pieces go through `local-dev`'s `gen.py` (it self-checks and escalates tiers), routed by its rubric; judgment-heavy UI, SQL/RLS and integration stay with Claude.
+   - **Per-task reviewer**.
+   - **Fixer**: who fixes the findings from reviews and the UI check.
+   - **Final reviewer**: the whole-diff review that must pass.
+2. **Effort for each role.**
+   - **Codex roles:** `medium`, `high`, `extra high`, `ultra`, mapped and checked exactly as in 3.0. If `ultra` isn't supported, say so now and get the fallback approved now.
+   - **Claude roles:** `medium`, `high`, `xhigh`, `max`. These run as subagents with that `effort`: `principal-developer` implements and fixes, and `code-reviewer` reviews. The user picking the effort is what allows setting the Agent `effort` parameter. The main session only orchestrates and verifies.
+3. **UI check.** Should a real-browser check run after the code review: yes or no? If yes, ask what to check (URLs and flows), and confirm the app is running and the browser is signed in. This answer is the explicit, per-task approval the memory and step 4 require. If the answer is no, never open a browser in this run.
+4. **Commit at the end:** yes or no. If yes, the `commit` skill still runs with its own approvals (branch and message); those are never pre-approved.
+5. **Limits.** These are defaults, so state them instead of asking: at most 3 fix cycles per finding, then stop and ask. A file outside the approved list, a scope change, or an unresolvable Codex question always stops the run and asks.
+
+### 2.7.2 Run the loop
+
+Track progress with `TaskCreate`/`TaskUpdate`, and post a one-line status at every stage change. Don't ask questions mid-run unless a stop condition from 2.7.1 #5 is hit.
+
+1. **For each task, in plan order** (dependent tasks run strictly one after another):
+   1. **Implement** with the configured implementer and effort, using the same self-contained prompt rules as 3.0 (approved file list, exact behaviour, repo principles, verification commands, no commit).
+   2. **Verify** it yourself: read the diff, check it against the plan and file list, and run typecheck, lint and format on the changed files.
+   3. **Review the task** with the configured per-task reviewer, scoped to that task's files and spec.
+      - **When local models implement:** the per-task review is **local only** — `local-dev`'s `review.py` with the task's spec (see that skill's "Reviews" section); act on its BLOCKING findings after checking them. No Claude per-task review.
+      - **Otherwise, scale it to the risk** — reviews cost more tokens than the code they check: skip it for mechanical or pure-logic tasks whose tests pass and whose diff you've read; use **medium** effort for small UI/feature tasks, and the configured (high) effort only for security/SQL/RLS, data migrations, and tasks that changed shared interfaces. Say in the status line which tasks were skipped and why.
+      - **Codex reviewer:** run `codex:codex-rescue` with a read-only review prompt (`--fresh --model <id> --effort <value>`, no write instructions). The native `codex review` command takes no effort or model flags, so don't use it when an effort was configured.
+      - **Claude reviewer:** run `code-reviewer` with the configured effort.
+   4. **Fix** with the configured fixer: clear-cut bugs, plus spec or convention violations. Re-verify and re-review until the review is clean, within the cycle limit. Uncertain or stylistic findings aren't auto-applied; list them for the final report.
+2. **Review the whole diff** (`git diff` against the branch base) with the configured final reviewer — always Claude (`code-reviewer`) when local models implemented, then fix and re-review until it's clean. This review checks cross-task consistency, shared interfaces and the repo principles.
+3. **Optional UI check**, only if configured: run `ui-tester` on the agreed URLs and flows. Send failures to the fixer, re-verify, and re-run the UI check, within the cycle limit.
+4. **Final code review gate:** if anything changed after the last clean whole-diff review (fixes from the UI check, for example), run the final reviewer again. The run only finishes when this review passes with no blocking findings.
+5. **Report:** what was built, which role did what at which effort, the review rounds and their fixes, the UI-check result (or "skipped by config"), unresolved non-blocking findings, and the final check results.
+6. **Commit**, if configured: invoke the `commit` skill (its approvals still apply). Don't run its background review again, since the final review already passed.
+
+Automatic mode replaces steps 3–5 and 7. Step 6 runs only if configured. Gates 1.5 and 2.5 still come first. All the hard rules still apply: the approved file list, never committing without the commit skill, and never verifying in a browser without the explicit answer from 2.7.1 #3.
+
 ## 3. Implement
+
+### 3.0 Choose how each task is implemented (only when the Codex plugin is installed)
+
+First check whether the Codex plugin exists: the `codex:codex-rescue` agent type is listed as available, or `~/.claude_mts/plugins/cache/openai-codex/codex/*/scripts/codex-companion.mjs` exists. If it does NOT exist, skip this section entirely and implement the classical way, without asking.
+
+If it exists, then **before implementing each task**, explicitly ask the user with `AskUserQuestion`, one question per task. Never assume the previous task's answer carries over.
+
+1. **Workflow**: `Classical workflow` (you implement inline, as described below) or `Codex (codex:rescue)` (delegate the task to Codex).
+2. **Effort**, asked only when Codex is chosen: `medium`, `high`, `extra high`, `ultra`. Map these to the companion's `--effort` values: medium → `medium`, high → `high`, extra high → `xhigh`, ultra → `ultra`. Before using a value, check the supported list in the companion usage line (`node <codex-companion.mjs> --help`, or grep `--effort <...>` in the script). If the chosen value isn't supported (e.g. `ultra` on plugin 1.0.6, which tops out at `xhigh`), tell the user and ask before falling back.
+
+**Codex flow, when chosen:**
+
+- **Model:** use the exact model id from `~/.codex/config.toml` (`model = "..."`), lowercase as written, unless the user names another one. Model ids are case-sensitive: `GPT-6.1-Sol` is rejected while `gpt-6.1-sol` works. If Codex rejects the model, report the error verbatim and ask; don't guess alternatives.
+- **How to launch:** run the `codex:codex-rescue` subagent directly via `Agent` (`subagent_type: "codex:codex-rescue"`). The prompt is `--fresh --model <id> --effort <value>`, followed by the task.
+  - Use `--fresh` for each new task.
+  - Use `--resume` only to answer a question Codex stopped to ask, or to continue the same task.
+  - Before the first launch, run the companion's `task-resume-candidate --json` check as the `codex:rescue` command instructs.
+- **Write a self-contained task prompt.** Codex starts cold, so the prompt must include:
+  - the ticket and branch, with a note that earlier uncommitted task changes must be kept;
+  - the **exact approved file list** (`new` / `edit`), with "edit only these; if you need another file, STOP and ask";
+  - the precise behaviour and the exported signatures expected;
+  - the exact rules to copy (e.g. backend logic), with `file:line` pointers to the code to reuse;
+  - the repo principles from step 0.5 (no comments, no `any`, layering, and so on);
+  - the verification commands (`npm run ts`, `npx eslint --max-warnings=0 <files>`);
+  - "do not commit; report a diff summary and signatures".
+- **Run tasks one at a time** when they depend on each other: only launch the next task after the previous one is reviewed.
+- **When Codex stops to ask a question:**
+  - If the answer is a clear technical default inside the approved scope (e.g. "match the existing type"), answer it with `--resume`, and tell the user what you answered.
+  - If it needs a file outside the approved list, or changes scope, ask the user first (the step 2.5 rule still applies).
+- **After every Codex task, review it yourself before moving on:**
+  - read the full diff (`git diff`, plus the new files);
+  - check it against the approved spec and the file list;
+  - re-run typecheck, lint and format on the changed files;
+  - where feasible, exercise pure logic against real data (e.g. a node harness against dev API payloads).
+  - Fix small mismatches inline and say so, or resume Codex for bigger ones.
+  - Report back what Codex did, what you verified, and what you fixed.
+- Codex never commits. Committing stays with step 6 and the `commit` skill.
+
+### 3.1 Classical workflow
 
 Default: implement inline yourself, subtask by subtask, marking tasks complete as you go. You have the research context, you see the diffs, and the user sees your progress. Stay inside the file list approved in step 2.5.
 
@@ -154,6 +250,9 @@ If it reports findings, use judgment: clear-cut bugs go through the fix loop and
 ## Notes
 
 - This pipeline is orchestration guidance, not a script — the stages are mandatory to consider, not mandatory to delegate. A typical 1–3 file change runs entirely inline with zero spawns; the code reviewer only appears if the user asks for it after commit.
+- The run-mode question in 2.6 is mandatory after the task plan is approved. In automatic mode, every question in 2.7.1 is asked up front and the loop then runs without check-ins, except at the stop conditions.
+- When the Codex plugin is installed, the per-task workflow/effort question in 3.0 is also mandatory in interactive mode — ask it before each task, never silently pick one.
 - The two approval gates (1.5 and 2.5) are the exception: they are mandatory. No code is written before the solution and the task plan have been approved.
 - Explanations at both gates are for a reader who hasn't seen the code. Prefer a small ASCII diagram over a paragraph, and a paragraph over a code dump.
+- On macOS, `caffeinate` runs from the run-mode choice in 2.6 until the pipeline ends (see "Keep the Mac awake"). Never leave it running after the pipeline ends.
 - Keep the user informed at each stage transition with a one-line status update, not a full transcript of agent output.
