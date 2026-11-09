@@ -39,6 +39,22 @@
         "esl",
         "prompt"
       ]
+    },
+    {
+      "name": "ui-check",
+      "source": "./plugins/ui-check",
+      "description": "Jira-driven UI checks: Jira task → approved criteria → per-task Playwright specs (kept up to date on re-run) → defects.md for a fixing agent. Includes the ui-checker subagent.",
+      "author": {
+        "name": "erslee"
+      },
+      "category": "testing",
+      "keywords": [
+        "playwright",
+        "ui",
+        "qa",
+        "jira",
+        "figma"
+      ]
     }
   ]
 }

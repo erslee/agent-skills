@@ -6,6 +6,8 @@ disable-model-invocation: false
 
 # Commit flow
 
+> **Called by `auto-mode`** (args contain `--auto`): skip every approval. Task name = the Jira key. Branch = `feature/<KEY>-<2–5 kebab words from the Jira summary>`. Message = `[<KEY>] <at most 5 words>`. Push only if auto-mode was given `--push`. Skip the background review. Log the branch and the message in `~/dev/mts/auto-mode/<KEY>/decisions.md`. All the hard rules below (no main/master, no force-push or amend, stop on stash or push conflicts) still apply.
+
 Commit and push the current working-tree changes following this exact flow. Use AskUserQuestion for the approval steps.
 
 ## 1. Inspect state

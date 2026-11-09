@@ -6,6 +6,8 @@ disable-model-invocation: false
 
 # Dev pipeline
 
+> **Called by `auto-mode`** (args start with `--auto`): never ask the user. Wherever this skill says to ask, approve, or stop and ask, apply the headless rules table in the `auto-mode` skill instead, and log the decision in `~/dev/mts/auto-mode/<KEY>/decisions.md`. The approval gates count as passed by auto-mode.
+
 Run this end-to-end pipeline for a coding task. You are the orchestrator AND the default implementer. Do the work inline in the main session unless a stage below states a concrete reason to delegate.
 
 ## When an agent is worth spawning
@@ -135,7 +137,7 @@ Ask once, before any code is written, using as few `AskUserQuestion` calls as po
 2. **Effort for each role.**
    - **Codex roles:** `medium`, `high`, `extra high`, `ultra`, mapped and checked exactly as in 3.0. If `ultra` isn't supported, say so now and get the fallback approved now.
    - **Claude roles:** `medium`, `high`, `xhigh`, `max`. These run as subagents with that `effort`: `principal-developer` implements and fixes, and `code-reviewer` reviews. The user picking the effort is what allows setting the Agent `effort` parameter. The main session only orchestrates and verifies.
-3. **UI check.** Should a real-browser check run after the code review: yes or no? If yes, ask what to check (URLs and flows), and confirm the app is running and the browser is signed in. This answer is the explicit, per-task approval the memory and step 4 require. If the answer is no, never open a browser in this run.
+3. **UI check.** Should a real-browser check run after the code review: yes or no? If yes and the task has a Jira key (argument or branch name) and the `ui-check` skill is available, offer it as the default: Playwright specs generated from the Jira criteria, kept per task and updated on re-run. Otherwise ask what to check (URLs and flows) for `ui-tester`. Confirm the app is running, and that the browser is signed in (for `ui-tester`) or that login may be asked for (for `ui-check`). This answer is the explicit, per-task approval the memory and step 4 require. If the answer is no, never open a browser in this run.
 4. **Commit at the end:** yes or no. If yes, the `commit` skill still runs with its own approvals (branch and message); those are never pre-approved.
 5. **Limits.** These are defaults, so state them instead of asking: at most 3 fix cycles per finding, then stop and ask. A file outside the approved list, a scope change, or an unresolvable Codex question always stops the run and asks.
 
@@ -153,7 +155,7 @@ Track progress with `TaskCreate`/`TaskUpdate`, and post a one-line status at eve
       - **Claude reviewer:** run `code-reviewer` with the configured effort.
    4. **Fix** with the configured fixer: clear-cut bugs, plus spec or convention violations. Re-verify and re-review until the review is clean, within the cycle limit. Uncertain or stylistic findings aren't auto-applied; list them for the final report.
 2. **Review the whole diff** (`git diff` against the branch base) with the configured final reviewer — always Claude (`code-reviewer`) when local models implemented, then fix and re-review until it's clean. This review checks cross-task consistency, shared interfaces and the repo principles.
-3. **Optional UI check**, only if configured: run `ui-tester` on the agreed URLs and flows. Send failures to the fixer, re-verify, and re-run the UI check, within the cycle limit.
+3. **Optional UI check**, only if configured: run the `ui-check` skill for the Jira key (send its `tasks/<KEY>/defects.md` to the fixer), or `ui-tester` on the agreed URLs and flows. After fixes, re-verify and re-run the UI check (`ui-check` in update mode, so specs covering the changed code are re-checked), within the cycle limit.
 4. **Final code review gate:** if anything changed after the last clean whole-diff review (fixes from the UI check, for example), run the final reviewer again. The run only finishes when this review passes with no blocking findings.
 5. **Report:** what was built, which role did what at which effort, the review rounds and their fixes, the UI-check result (or "skipped by config"), unresolved non-blocking findings, and the final check results.
 6. **Commit**, if configured: invoke the `commit` skill (its approvals still apply). Don't run its background review again, since the final review already passed.
@@ -225,7 +227,7 @@ Run the narrowest check that covers the change, then the project's standard chec
 
 Spawn `test-writer` only when tests ARE the deliverable (backfilling coverage on code you didn't just write) — not as a routine stage after every implementation.
 
-Ask the user before doing any real-browser verification (e.g. spawning `ui-tester` or invoking the `verify` skill) — don't launch it unprompted. If they decline or don't respond, skip and say so explicitly rather than silently proceeding.
+Ask the user before doing any real-browser verification (e.g. the `ui-check` skill when the task has a Jira key, spawning `ui-tester`, or invoking the `verify` skill) — don't launch it unprompted. If they decline or don't respond, skip and say so explicitly rather than silently proceeding.
 
 ## 5. Fix loop
 

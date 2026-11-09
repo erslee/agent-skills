@@ -1,0 +1,11 @@
+{
+  "$schema": "https://anthropic.com/claude-code/plugin.schema.json",
+  "name": "ui-check",
+  "version": "0.1.0",
+  "description": "Jira-driven UI checks: turns a Jira task into testable criteria (asking when unsure), generates and maintains per-task Playwright specs, runs them against the local app, compares with linked Figma, and writes a defects.md a fixing agent can act on.",
+  "author": { "name": "erslee", "email": "ersleeq@gmail.com" },
+  "homepage": "https://github.com/erslee/agent-skills",
+  "repository": "https://github.com/erslee/agent-skills",
+  "license": "MIT",
+  "keywords": ["playwright", "ui", "qa", "jira", "figma", "testing", "agents"]
+}
