@@ -1,6 +1,6 @@
 ---
 name: auto-mode
-description: Run a Jira task fully unattended, end to end — criteria from Jira, then dev-pipeline (automatic mode, defaults instead of questions) with Playwright specs authored in parallel → ui-check loop until it passes → code-review loop until it passes → /simplify → final ui-check (failure restarts the whole cycle) → commit via the commit skill with an auto-chosen branch and a ≤5-word message. Every decision it makes on its own is logged to ~/dev/mts/auto-mode/<KEY>/. Use when asked to "auto-mode KAN-1234", "run this task automatically", "do the Jira task end to end without asking". Not for tasks without a Jira key or for exploratory work.
+description: Run a Jira task fully unattended, end to end — criteria from Jira, then dev-pipeline (automatic mode, defaults instead of questions) with Playwright specs authored in parallel → ui-check loop until it passes → Codex final-review loop (task fit + conventions.md + correctness) until it passes → /simplify → final ui-check (failure restarts the whole cycle) → commit via the commit skill with an auto-chosen branch and a ≤5-word message. Every decision it makes on its own is logged to ~/dev/mts/auto-mode/<KEY>/. Use when asked to "auto-mode KAN-1234", "run this task automatically", "do the Jira task end to end without asking". Not for tasks without a Jira key or for exploratory work.
 argument-hint: "<JIRA-KEY> [--push] [--max-cycles N]"
 disable-model-invocation: false
 ---
@@ -22,7 +22,7 @@ You orchestrate in the main session. The user has handed the whole task over: **
    │            └───────────────────────────────────┘
    │          pass
    │            ▼
-   │        C review ──fail──► dev-pipeline fix ──┐
+   │        C Codex review ──fail──► dev-pipeline fix ──┐
    │            ▲                                 │
    │            └─────────────────────────────────┘
    │          pass
@@ -52,6 +52,7 @@ Every choice that a normal run would have put to the user is written here, so th
 
 ```
 ~/dev/mts/auto-mode/<KEY>/
+  jira.md        Jira snapshot (from preflight); the Codex reviewer reads it
   decisions.md   every decision you made on your own (format below)
   timeline.md    one line per stage change: time · stage · result
   report.md      the final report from step G
@@ -93,8 +94,8 @@ These override the asking steps in `dev-pipeline`, `ui-check` and `commit` for t
 | dev-pipeline 1.5 solution proposal | Pick the approach you'd recommend. |
 | dev-pipeline 2.5 task plan | Approve every task as planned. |
 | dev-pipeline 2.6 run mode | **Automatic.** |
-| dev-pipeline 2.7.1 run config | Every role is **Claude**: implementer `principal-developer` (or inline for small tasks), per-task reviewer risk-scaled per 2.7.2, fixer `principal-developer`, final reviewer `code-reviewer`. Effort **high**. UI check **no** and commit **no**: auto-mode owns both. Use Codex only if the user passed it in the args. |
-| dev-pipeline 3.0 Codex question / Codex asks something | Not asked (Claude implements). If Codex was requested and asks, answer with the technical default inside scope. |
+| dev-pipeline 2.7.1 run config | Implementer: **Claude** `principal-developer` (or inline for small tasks). Per-task reviewer: **Claude**, risk-scaled per 2.7.2. Fixer: **Claude** `principal-developer`. **Final reviewer: Codex**, with the prompt from step C. Effort **high** for every role. UI check **no** and commit **no**: auto-mode owns both. |
+| dev-pipeline 3.0 Codex question / Codex asks something | Not asked (Claude implements). If Codex asks something during a review, answer with the technical default inside scope (`--resume`). |
 | dev-pipeline "file outside the approved list" / scope change | Allowed when the task needs it. A change that would contradict the Jira task is not allowed: pick the reading closest to the task. |
 | dev-pipeline 3-cycle fix limit | Replaced by `--max-cycles` and the stall rule above. |
 | dev-pipeline 7 optional code review | Skipped (step C is the review). |
@@ -117,18 +118,23 @@ Things that are **never** automated, even here: force-push, amend or history rew
 Do everything that could need a human **now**, so the rest of the run is unattended.
 
 1. **Jira:** load the Atlassian tools with one `ToolSearch` call. Fetch the issue (summary, description, AC fields, comments, links, Figma). Missing or inaccessible: stop.
-2. **Repo:** find the app repo the task belongs to (from the task's component or labels, or where the code lives; under `~/dev/mts`). `cd` there.
-3. **Git state:**
+   - Save a snapshot to `~/dev/mts/auto-mode/<KEY>/jira.md`: the summary, the description as markdown, the AC fields, and the comments (later comments can override the description).
+   - The Codex reviewer reads this file. It starts cold and has no Jira access.
+2. **Codex:** check that the Codex plugin is installed. Either the `codex:codex-rescue` agent type is available, or `~/.claude_mts/plugins/cache/openai-codex/codex/*/scripts/codex-companion.mjs` exists.
+   - Read the model id from `~/.codex/config.toml`. Run the companion's `task-resume-candidate --json` check, as `codex:rescue` instructs.
+   - If Codex is missing, or the model is rejected: use `code-reviewer` for the final review instead, and log that as a decision. Don't stop.
+3. **Repo:** find the app repo the task belongs to (from the task's component or labels, or where the code lives; under `~/dev/mts`). `cd` there.
+4. **Git state:**
    - The working tree must be clean (`git status --porcelain` is empty). Otherwise stop: unrelated changes would end up in the commit.
    - On `main`/`master`, or on a feature branch for a different key: `git checkout dev && git pull`.
    - On `dev`: `git pull`.
    - On `feature/<KEY>-…`: stay there.
-4. **UI or not:** if the task has nothing observable in a browser (backend-only, a migration or tooling), mark the UI stages (1, A∥, B, E) as `N/A`, log that as a decision, and skip the next item.
-5. **App and login:** check that the app answers (start it if not, as in the headless table). Bootstrap `~/dev/mts/ui-checks` per ui-check step 0 if it's missing. Then run `node scripts/task.mjs auth <KEY>` there.
+5. **UI or not:** if the task has nothing observable in a browser (backend-only, a migration or tooling), mark the UI stages (1, A∥, B, E) as `N/A`, log that as a decision, and skip the next item.
+6. **App and login:** check that the app answers (start it if not, as in the headless table). Bootstrap `~/dev/mts/ui-checks` per ui-check step 0 if it's missing. Then run `node scripts/task.mjs auth <KEY>` there.
    - `AUTH_OK`: continue.
    - Otherwise this is the **only** question auto-mode may ask: run `auth <KEY> --manual` and tell the user to sign in in the browser window. If they don't, stop.
-6. **Keep the Mac awake:** start `caffeinate -ims` in the background (as dev-pipeline describes) and stop it when the run ends, however it ends.
-7. **Set up:**
+7. **Keep the Mac awake:** start `caffeinate -ims` in the background (as dev-pipeline describes) and stop it when the run ends, however it ends.
+8. **Set up:**
    - Create `~/dev/mts/auto-mode/<KEY>/` with `decisions.md`, `timeline.md` and `links.md`.
    - `TaskCreate` the stages.
    - Post `auto-mode KAN-1234: starting — <summary>`.
@@ -158,12 +164,46 @@ Leave A only when typecheck, lint and tests pass **and** the A∥ agent has repo
 3. **FAIL:** run a **dev-pipeline fix pass**: invoke `dev-pipeline` with `--auto fix <KEY>`. The task is the open defects in `tasks/<KEY>/defects.md`, each with its suspected `file:line`. Skip the proposal and plan for one-file fixes, and treat each defect as one task otherwise. Then go back to B1.
 4. Defects the ui-checker triaged as **broken spec** or **environment** are not product bugs; log the triage. The ui-checker fixes broken specs itself. Environment problems (app crashed, data missing) get one restart attempt of the app; then stop with `STOPPED`.
 
-## C. Review loop
+## C. Review loop — Codex final review
 
-1. Spawn `code-reviewer` (effort high) on the whole branch diff (`git diff dev...HEAD` plus the working tree). Pass it the `conventions.md`/`CLAUDE.md` paths, the repo principles, and `criteria.md`. Ask it to classify findings as **blocking** (bugs, AC violations, convention violations, security) or **non-blocking**.
-   - Use the agent, not `/code-review`: that command is user-triggered only.
-2. **No blocking findings:** go to D. Log each non-blocking finding left unfixed as a decision.
-3. **Blocking findings:** run a dev-pipeline fix pass (`--auto fix <KEY>`) with the findings as its task, then go back to C1. Use a **fresh** reviewer each round, and tell it which earlier findings were fixed so it confirms them.
+1. Run the final review with **Codex**: spawn the `codex:codex-rescue` agent (`subagent_type: "codex:codex-rescue"`). Its prompt starts with `--fresh --model <id from ~/.codex/config.toml> --effort high`, followed by the review prompt below.
+   - Use the agent, not the native `codex review` command (it takes no effort or model flags) and not `/code-review` (user-triggered only).
+   - If preflight fell back to `code-reviewer`, give it the same prompt.
+2. The review prompt has to be self-contained, because Codex starts cold. Fill in the paths:
+
+   ```
+   READ-ONLY CODE REVIEW. Do not edit, create or delete any file. Do not commit.
+
+   Repo: <abs app repo path>, branch <branch>. Review the whole change:
+   `git diff dev...HEAD` plus uncommitted changes (`git diff`, `git status` for new files).
+
+   Read these first, fully:
+   - Task description: <abs path>/auto-mode/<KEY>/jira.md (later comments override the description)
+   - Acceptance criteria: <abs path>/ui-checks/tasks/<KEY>/criteria.md (if present)
+   - Conventions: <every conventions.md path found by dev-pipeline 0.5> — binding rules;
+     the nearest one to a file wins for that file; conventions.md wins over CLAUDE.md.
+   - Also: <CLAUDE.md / AGENTS.md paths>
+
+   Check, and report under these three headings:
+   1. TASK FIT — does the implementation do what the task description and every
+      acceptance criterion ask? List each requirement/AC as done / partial / missing,
+      with file:line. Flag behaviour the task did not ask for (scope creep).
+   2. CONVENTIONS — does every changed file follow conventions.md? For each violation,
+      quote the rule (file + section) and give the offending file:line.
+   3. CORRECTNESS — bugs, broken edge cases, security issues, type holes.
+
+   For each finding: severity BLOCKING or NON-BLOCKING, file:line, what is wrong,
+   and the fix in one line. BLOCKING = a missing/partial requirement, a conventions.md
+   violation, a bug, or a security issue. End with a line `VERDICT: PASS` (no blocking
+   findings) or `VERDICT: FAIL (<n> blocking)`.
+   <on rounds 2+: "Earlier blocking findings, now claimed fixed — confirm each: …">
+   ```
+
+3. Check the findings before you act on them: open each cited `file:line`.
+   - A finding that is plainly wrong (the code doesn't say that, or the rule doesn't exist in `conventions.md`) is dismissed and logged as a decision, with the reason.
+   - If Codex stops to ask a question, answer it with the technical default via `--resume`, and log it.
+4. **`VERDICT: PASS`**, or no blocking findings left after checking: go to D. Log each non-blocking finding left unfixed as a decision.
+5. **Blocking findings:** run a dev-pipeline fix pass (`--auto fix <KEY>`) with the findings as its task, then go back to C1. Each round starts with a **fresh** Codex review (`--fresh`) and lists the earlier findings, so Codex confirms they're fixed.
 
 ## D. Simplify
 
