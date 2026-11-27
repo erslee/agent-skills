@@ -6,6 +6,8 @@ disable-model-invocation: false
 
 # Dev pipeline
 
+> **Called by `autodev`** (args start with `--auto autodev`): same as below, but apply the "Headless rules for dev-pipeline" table in the `autodev` skill instead of auto-mode's, don't write to `~/dev/mts/auto-mode/`, and report decisions in the final block autodev asked for.
+>
 > **Called by `auto-mode`** (args start with `--auto`): never ask the user. Wherever this skill says to ask, approve, or stop and ask, apply the headless rules table in the `auto-mode` skill instead, and log the decision in `~/dev/mts/auto-mode/<KEY>/decisions.md`. The approval gates count as passed by auto-mode.
 
 Run this end-to-end pipeline for a coding task. You are the orchestrator AND the default implementer. Do the work inline in the main session unless a stage below states a concrete reason to delegate.
