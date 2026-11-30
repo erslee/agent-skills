@@ -6,7 +6,7 @@ Personal [Claude Code](https://claude.com/claude-code) plugin marketplace. This 
 
 ```
 /plugin marketplace add erslee/agent-skills
-/plugin install dev-pipeline@erslee-agent-skills
+/plugin install forge@erslee-agent-skills
 /plugin install english-hint@erslee-agent-skills
 ```
 
@@ -22,7 +22,7 @@ To pick up changes later:
 
 | Plugin | What it gives you |
 | --- | --- |
-| [`dev-pipeline`](plugins/dev-pipeline) | `/dev-pipeline` and `/commit` skills + the 5 subagents the pipeline delegates to |
+| [`forge`](plugins/forge) | `/forge` — one orchestrator for the whole dev loop (task, `--auto` Jira, backlog, UI check, commit) + the `forge-loop` Workflow engine and its 4 agents |
 | [`english-hint`](plugins/english-hint) | Hook showing a spelling/phrasing hint for each message you send (visible to you only) |
 
 ## Layout
@@ -33,6 +33,7 @@ plugins/<name>/
   .claude-plugin/plugin.json      # plugin manifest
   skills/<name>/SKILL.md          # auto-discovered
   agents/<name>.md                # auto-discovered
+  workflows/<name>.js             # auto-discovered (Workflow scripts)
   hooks/hooks.json                # auto-discovered
 ```
 

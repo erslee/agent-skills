@@ -1,0 +1,256 @@
+---
+name: forge
+description: One orchestrator for every non-trivial coding task — from a sentence, a Jira key or a whole backlog file to a verified commit. It finds and follows the repo's own rule docs (conventions.md, AGENTS.md, CLAUDE.md, ARCHITECTURE, ADRs, rule folders), researches with parallel agents, proposes a solution with a design-pattern plan, then runs the forge-loop Workflow engine — developer agents implement file-disjoint tasks in parallel while Playwright specs are drafted, checks run against a baseline, /simplify, then code review ∥ Codex task-fit review ∥ UI check run in parallel on the same tree, and escalating fix rounds repeat until every lane is green — and a scripted gate decides before the commit. Modes - task (approval gates, then autonomous), --auto (Jira end to end, no questions, every decision logged), backlog <file> (never-stopping parallel waves in git worktrees), ui <KEY> (UI check only), commit (team git flow only). Use for any feature, bug fix, refactor or migration, "auto-mode KAN-1234", "run this task automatically", "work through this backlog / run overnight", "check the UI for KAN-1234", "commit this". Not for Q&A, explanations, read-only exploration, or a one-line edit.
+argument-hint: "<task text | JIRA-KEY | tasks.md> [--auto] [--push] [--no-ui] [--no-audit] [--max-cycles N] [--implementer claude|codex|local] [--task-fit codex|claude|off] | backlog <file> | ui <KEY> | commit"
+---
+
+# forge
+
+You are the **orchestrator** in the main session. You talk to the user, prepare the run, and land it. The loop itself — implement, checks, simplify, review ∥ task-fit ∥ UI check, fix — runs in the **`forge-loop` Workflow engine**, which spawns the agents, runs lanes in parallel, enforces the caps and returns a typed result. Keep your context for decisions; let agents do the heavy reading and writing.
+
+```
+ MAIN SESSION                                   forge-loop ENGINE (Workflow)
+ 0 preflight  rules · baseline · branch · app
+ 1 spec       Jira/text → criteria (+ design capture)
+ 2 research   researcher ×N in parallel
+ 3 proposal + pattern plan ─┐ gate 1 (skipped with --auto: decide + log)
+ 4 task plan + run config  ─┘ gate 2
+ 5 launch ───────────────────────────────►  implement  developer ×N (dependency-aware, parallel)
+                                               ∥ ui-checker drafts specs (author mode)
+                                            checks     format · typecheck · lint · tests vs baseline ─fail─► fix
+                                            simplify   /simplify on the run diff → checks
+                                            verify     reviewer ∥ task-fit (Codex) ∥ ui-checker — same tree
+                                            fix        developers per file owner, escalating ─► checks ─► verify
+                                            until every lane is green on ONE tree (caps, stuck/oscillation stop)
+   ◄──────────────────────────────────────  result: READY | NEEDS_DECISION | STOPPED (+ tree, findings, decisions)
+ 6 gate       scripted: tree == reviewed tree · UI verdict PASS · checks vs baseline · criteria done
+ 7 commit     references/commit.md (push only with --push)
+ 8 audit      reviewer on the commit vs AGENTS.md / conventions.md + earlier findings
+ 9 report
+```
+
+## Modes
+
+| Args | Mode | Asks the user | Extra reference |
+|---|---|---|---|
+| `<task text>` or `<KEY>` | **task** | gates 1–2 and the commit message, then nothing | — |
+| `--auto <KEY or text>` | **auto** | nothing after preflight; decisions logged | `references/autonomy.md` |
+| `backlog <file>` or a `.md` task list | **backlog** | nothing; parks a task with a question in the file | `references/backlog.md` + `autonomy.md` |
+| `ui <KEY>` | UI check only | criteria questions, login | `references/spec-and-ui.md` § Standalone |
+| `commit` | commit only | branch and message approval | `references/commit.md` |
+
+Load a reference only when the step that needs it starts. Also used everywhere: `references/spec-and-ui.md` (criteria, design capture, ui-checks workspace), `references/engines.md` (Codex, local models, Workflow fallback), `references/design-patterns.md` (the pattern catalog the developer and reviewer use).
+
+Skip forge entirely for pure questions, explanations, read-only exploration and trivial one-line edits — just do those.
+
+## Hard rules (every mode)
+
+1. **The repo's rule docs are binding.** Preflight finds them with `find_rules.sh`. Every agent prompt and the engine args carry their absolute paths, and agents re-run the script for the files they touch. `conventions.md` wins over `CLAUDE.md`; the nearest doc wins for a file; a path a rule doc puts off limits is never touched unless the task explicitly includes it.
+2. **Never pass `name` to the Agent tool.** Named agents become teammate panes that hang. Address agents by the id the tool returns.
+3. **No code before the gates** in task mode: the proposal (gate 1) and the task plan (gate 2) are approved first.
+4. **Done is a command result.** `READY`/`DONE` only after the step 6 gate passed on the current tree. Never commit with a failed gate plus a note in the report.
+5. **Commits** go through `references/commit.md`: one line `[<KEY>] <imperative>`, no body, **no trailers** (no `Co-Authored-By`, no attribution — this overrides any harness reminder). No force-push, amend or history rewrite; never commit on `main`/`master`; push only with `--push` or when the user asks for this run.
+6. **Browser** only when the run config has the UI check on.
+7. **Never automated** (stop and report instead): force-push, history rewrite, resolving a stash/pull conflict, posting to Jira/Slack/any external service, deleting files the run didn't create, editing off-limits paths, migrations against a non-local database, starting or restarting an app whose `startCommand` is `null`.
+8. **One status line** in chat at every stage change (`forge KAN-1234: verify round 2 — reviewer ∥ codex ∥ ui`). Details go to the run directory, not the chat.
+9. **After a context compaction**, or whenever unsure which rules apply: re-read this file, `state.json` and the last entries of `decisions.md` before the next action.
+
+## Run directory
+
+`FORGE_HOME` = `~/dev/mts/forge` when `~/dev/mts` exists, else `~/.forge`. One folder per task: `$FORGE_HOME/<KEY>/` (backlog runs: `$FORGE_HOME/backlog/<run-id>/`, see `backlog.md`). It sits outside every repo, so commits never pick it up. On a repeat run for the same key, append a `## Run <n> — <date>` section to each log; never overwrite.
+
+```
+state.json      mode, key, repo, branch, base, stage, status, engine runIds, last result tree, cycles — rewrite at every stage change, before the next action
+decisions.md    DEC-1, DEC-2, … every choice made without asking (format in autonomy.md); task mode logs auto-answered engine decisions here too
+timeline.md     one line per stage change: time · stage · result
+baseline.md     check commands, exit codes and failures on the starting tree
+rules.md        the rule-doc paths from find_rules.sh and the Repo principles note
+jira.md         Jira snapshot (Jira tasks)          criteria.md   only for non-UI tasks (UI tasks keep theirs in the ui-checks workspace)
+engine-args.json  the last args passed to the engine      report.md   final report      links.md   abs paths: criteria, defects.md, specs, branch, commit
+```
+
+## 0. Preflight
+
+Everything that could need a human happens **now**, so the rest can run unattended.
+
+1. **Parse args.** Mode (table above). Key: a Jira key (`[A-Z][A-Z0-9]+-\d+`) from the args, else from the branch name (`feature/KAN-1234-…`), else a slug `T-<2–5 kebab words>` from the task text. `--auto` without any key or task text: stop.
+2. **Repo.** The repo the task belongs to (args, current directory, or — under `~/dev/mts` — the task's component/labels or where its code lives). `cd` there.
+3. **Rule docs — find them and follow them.**
+   - Run `bash ${CLAUDE_SKILL_DIR}/scripts/find_rules.sh <repo>` and read **every rule doc** it prints for the root, `docs/`, and the folders the task will touch, in full (re-run it with those paths once research names them). Skim the paths under its `# related docs` line and read those that cover the change, plus any doc a rule doc links to. Also skim the root `README` for setup, architecture and contribution sections.
+   - Then the enforced rules: lint/format/typecheck configs, import-boundary rules, test setup, CI. Then 2–3 modules closest to the change, for the implicit rules (layering, dependency direction, error handling, naming, how features are composed).
+   - Write `rules.md`: every rule-doc path, and a **Repo principles** note of 5–10 bullets — architecture style, boundaries not to cross, patterns to copy (with `file:line` exemplars), checks that must pass. Where the repo is silent, the developer agent's baseline principles apply; where the repo's established pattern conflicts with them, the repo wins.
+   - Conflicts between docs: `conventions.md` beats `CLAUDE.md` (standing user rule — don't ask); otherwise the more specific, nearer doc wins. In task mode ask only when two docs at the same level contradict each other on something the task touches.
+4. **Git state.**
+   - `state.json` for this key with a status other than `DONE`: resume (see "Resume").
+   - **auto:** the tree must be clean, else stop. On a branch containing the key: stay. Otherwise `git checkout <base> && git pull` (base = `dev`, or `main` when there's no `dev`) and create `feature/<KEY>-<2–5 kebab words>` now; log it.
+   - **task:** a dirty tree is allowed only if the user confirms those changes belong to this task. On the base branch, propose the branch name in the run config (step 4) and create it right after approval. On a feature branch, confirm committing there in the run config.
+5. **Checks and baseline.** Find the typecheck, lint, test and format commands (`package.json` scripts, rule docs, CI). Run typecheck/lint/tests on the starting tree as background Bash tasks and write `baseline.md` (command, exit code, failures). A failure listed there is pre-existing and never blocks the run. No test runner: write that down; criteria tagged `(verify: unit test)` become `(verify: review)` (log it).
+6. **Engines.** Check the Workflow tool, Codex and local models as `references/engines.md` says. Codex missing or its model rejected: the task-fit lane uses the Claude reviewer (log it, don't stop).
+7. **UI or not.** A task with nothing observable in a browser (backend-only, migration, tooling) has no UI stage — log it. Otherwise follow `spec-and-ui.md` § Workspace and § App and login: sync the ui-checks workspace, probe the app, `node scripts/task.mjs auth --app <app>`. A login is the one question auto mode may ask.
+8. **Keep the Mac awake:** `caffeinate -ims` as a background Bash task (macOS only); stop it with `TaskStop` when the run ends, however it ends. Note once that closing the lid on battery still sleeps the machine.
+9. **Set up** the run directory and `state.json` (`stage: "1"`, `status: "RUNNING"`), `TaskCreate` the stages, post `forge <KEY>: starting — <summary>`.
+
+## 1. Spec
+
+Criteria come from the task, not from the code, so they exist before any code does. They are the shared spec of the developers, the reviewers and the UI checker. Follow `spec-and-ui.md` § Criteria and § Design capture:
+- Jira: snapshot to `jira.md` (later comments override the description), every design link captured (Figma or prototype), one screenshot per screen and state into `design/`, `notes.md`, concrete `AV*` criteria. A UI task whose design can't be opened is a preflight question; unanswered, it stops. Never build UI without having seen the design.
+- No Jira: write the criteria from the task text in the same format.
+- **Every requirement gets a criterion**, also those a browser can't show (`(verify: unit test)` / `(verify: review)`).
+- task mode: ask about real ambiguities (batched `AskUserQuestion`, best guess first) and get the criteria list approved. auto: best guess, recorded as `(auto-assumed)` and in `decisions.md`.
+
+## 2. Research — in parallel
+
+Answer narrow questions yourself (a few Grep/Read calls). Broad, independent questions go to `researcher` agents **in one turn**, one question each: how the feature area works end to end, where the data flows, which patterns the repo already uses for this kind of problem (with exemplars), what the API contract is. Give each the rule-doc paths. Synthesize the answers yourself; never forward raw agent output. Skip research you don't need.
+
+## 3. Proposal and pattern plan — gate 1
+
+Describe the solution in plain words before any file changes:
+
+```
+Goal: <one sentence, in the user's terms>
+Repo principles: <the 3–5 bullets from rules.md that shape this change>
+
+  <ascii sketch of the flow or structure, marking NEW / CHANGED parts>
+
+Approach: <one or two sentences>
+Pattern plan:
+  <part> → <pattern or "plain code"> — <the force that justifies it> (exemplar: <file:line>)
+Rejected: <alternative> — <why not>
+```
+
+Build the pattern plan with `references/design-patterns.md`: split the change into parts with one responsibility each, name each part's force (what varies, what crosses a boundary, what state transitions exist…), pick the repo's exemplar first and the catalog form second, and write "plain code" where no force justifies a pattern. UI tasks also map every design screen to the components that render it and name every element the design shows that the reused components lack.
+
+task mode: plain-text approval when there's one sensible approach; `AskUserQuestion` with one option per approach when there are several. Revise until approved. auto: pick the approach you'd recommend and log it (`DEC-n`).
+
+## 4. Task plan and run config — gate 2
+
+**Tasks** (`TaskCreate` each). Card per task:
+
+```
+T2: <one plain sentence>
+  files:    src/…/x.ts (edit) · src/…/y.ts (new)        ← every file, marked new/edit/delete
+  patterns: Strategy for the export formats (exemplar src/…/importers.ts:12)
+  needs:    T1            criteria: AC3, AV2           design: design/02-list.png
+  why:      <1–2 sentences>
+```
+
+- Tasks without a dependency between them must be **file-disjoint**; the engine runs them in parallel. Dependent work is one task or a `needs` edge, never two tasks sharing a file.
+- task mode: show the cards one at a time and always offer "approve all remaining". Re-show a card the user changed, and the later cards it affects. auto: approve as planned.
+
+**Run config** (task mode: one `AskUserQuestion` call, up to 4 questions, then show the config as a table; auto/backlog: the defaults below, logged):
+
+| Setting | Default | Options |
+|---|---|---|
+| Implementer | Claude `developer` | Codex (when installed) · local models (when `local-dev` is set up) |
+| Task-fit lane | Codex when installed, else Claude `reviewer` | Claude · off |
+| Effort | `high` for implement, fix, review, task-fit, UI; `medium` simplify; `low` checks | `medium` · `high` · `xhigh` · `max` (`max` only when the user asks) |
+| UI check | on for UI tasks with a workspace app | off |
+| Commit / push | commit yes (message approved in task mode) · push no | `--push` |
+| Caps | 5 fix rounds per loop, 3 escalation levels per finding | `--max-cycles N` |
+| Extra lanes | built-in `/code-review` lane off | on |
+| File list | task mode: strict (`config.strictFiles: true` — a file outside the approved list comes back as `NEEDS_DECISION` and you ask) · auto/backlog: allowed and logged | — |
+
+The user choosing the effort here is what allows setting agent effort in the engine. Show the branch name here too (task mode, when one is still to be created).
+
+## 5. Run the engine
+
+1. Build the args (see "Engine contract"), write them to `engine-args.json`, set `state.stage = "engine"`.
+2. Launch: `Workflow({ name: "forge-loop", args })`. If that name isn't registered, use `Workflow({ scriptPath: "<realpath of ${CLAUDE_SKILL_DIR}/../../workflows/forge-loop.js>", args })`. Pass `args` as a JSON object, not a string. The forge skill calling Workflow is the user's opt-in; a full loop typically uses 15–40 agents, which this skill explicitly calls for.
+3. **Watchdog.** Start `bash ${CLAUDE_SKILL_DIR}/scripts/watch_idle.sh <transcript dir from the launch result> 1500` as a background Bash task. Record the workflow task id, run id, script file path and watchdog task id in `state.json`, post one status line, **end your turn**. The completion notification wakes you; don't poll. The user can watch it live with `/workflows`.
+   - Workflow finished → `TaskStop` the watchdog, then handle the result.
+   - Watchdog exited with `NO_DIR` (exit 2): the transcript path was wrong — fix it and start the watchdog again; this is not a stall.
+   - Watchdog exited (`IDLE`, 25 min without any agent writing) while the workflow still runs → `TaskStop` the workflow and relaunch it with `Workflow({ scriptPath: <script file>, resumeFromRunId: <run id>, args })` (finished agents replay from cache; the stalled one runs again), plus a new watchdog. A second stall at the same stage ends the run `STOPPED (agent stalled: <stage>)`.
+4. No Workflow tool at all: see `engines.md` § Without the Workflow tool.
+
+**Handle the result** — append its `decisions` to `decisions.md`, its `patterns` to the report notes, and every UI `(auto-assumed)` answer to the Clarifications in `criteria.md`:
+
+| `status` | What you do |
+|---|---|
+| `READY` | Step 6. |
+| `NEEDS_DECISION` | `questions` says who asked (`task` = a task id, or `all`). task mode: ask the user (batched). auto: decide under `autonomy.md` rules; a parking-level question ends the run `STOPPED (needs decision)`. Relaunch with `prior: result.prior` and every answer in `answers` (also in the asking task's `answer`). An implementer's question: same stages, finished tasks marked `"done": true`. A fixer's question: `stages: ["checks", "verify"]` and `findings: result.findings.open`. Log each answer as a decision. |
+| `STOPPED` | The reason says which loop, which findings and how many attempts; `findings.open` holds the findings still failing. Code stays uncommitted. task mode: offer to raise the cap, give guidance, or hand over. A guided relaunch passes `prior: result.prior`, the guidance in `answers`, `findings: result.findings.open`, `stages: ["checks", "verify"]` and `resetAttempts: true` (otherwise the stuck findings stop it again at once). auto: report `STOPPED (<reason>)`. |
+| `INVALID` | Your args are wrong: fix them and relaunch. |
+| Workflow error / crash | Relaunch once with `resumeFromRunId` (finished agents replay from cache). A second failure: report it, state left on disk. |
+
+A user message while the engine runs is an instruction: when it changes code or criteria, let the engine finish (or `TaskStop` it if it's moot), then relaunch with the change in the spec. Log it as a decision quoting the user.
+
+## 6. Gate — scripted, right before the commit
+
+Every item is a fresh command result in the repo, not a recollection:
+
+1. **Reviewed tree:** `bash ${CLAUDE_SKILL_DIR}/scripts/tree_snapshot.sh <repo>` equals `result.tree`, and every lane in `result.lanesRequired` has `lanes[lane].tree == result.tree`.
+2. **UI** (UI tasks): `node scripts/task.mjs verdict <KEY>` in the workspace prints `"verdict": "PASS"`.
+3. **Checks:** typecheck, lint and tests run now, on this tree, show no failure outside `baseline.md`.
+4. **Outside-browser criteria:** every `(verify: …)` criterion is `done` in `result.criteria`.
+
+A failed item sends you back to the engine with `stages: ["checks", "verify"]`, `prior: result.prior` and, for 2–4, the failure as `findings`. The run ends `STOPPED` when the caps can't produce a passing gate. Never commit past a failed gate.
+
+## 7. Commit
+
+Follow `references/commit.md` (task mode approves the message; auto writes `[<KEY>] <≤5 words>` itself). Run the formatter first so it changes nothing afterwards; formatting-only changes at this point are fine, anything else means the gate was skipped. Then commit the ui-checks workspace locally (`spec-and-ui.md` § Verdict). Set `status: "DONE"` only once the commit exists.
+
+## 8. Post-commit audit
+
+Unless `--no-audit`: spawn one `reviewer` (no `name`) in **audit** mode on `git show <hash>` with the rule-doc paths and the findings ledger from the result (`findings.fixed`, `findings.dismissed`, `findings.nonBlocking`). It confirms each earlier finding was fixed or knowingly dismissed and checks the commit against `AGENTS.md` and every `conventions.md`. Blocking findings → engine run with `stages: ["checks", "verify"]` and those `findings` → gate → a follow-up commit `[<KEY>] Fix review findings`. Report each check as PASSED / FAILED / NOT RUN.
+
+## 9. Report
+
+Stop `caffeinate` first. Write `report.md`, finish `links.md`, set the final status in `state.json`, then print:
+
+```
+forge KAN-1234: DONE | STOPPED (<reason>)
+branch   feature/KAN-1234-…   commit <hash> "[KAN-1234] …"   pushed: no
+engine   <n> rounds · fix rounds <n> · escalations <n> · lanes: code ✓ task-fit ✓ (Codex) ui ✓
+patterns <part → pattern, one line each, most important first>
+ui       verdict PASS · 14/14 browser criteria · 2 outside browser (done)   defects.md: <abs path>
+checks   ts ✓ lint ✓ tests ✓ (pre-existing from baseline: none)
+audit    PASSED (earlier findings: 6 fixed · 1 dismissed with reason)
+open     non-blocking findings left: <n> — <top ones>
+decided  <n> on my own — <abs path>/decisions.md (worth checking first: …)
+```
+
+`DONE` only after the gate passed and the commit exists. Quote the UI verdict exactly as the JSON says. For `STOPPED`: what failed last, what was tried, the state of the working tree.
+
+## Resume
+
+`state.json` with a status other than `DONE`: the repo must be on `state.branch` (a dirty tree is expected there; a dirty tree with no matching state or branch is someone else's work — stop). Start a new `## Run <n>` section in each log, keep `baseline.md`, redo preflight items 3, 6 and 7, and continue at `state.stage`. An interrupted engine run is resumed with `resumeFromRunId` when the args are unchanged, otherwise relaunched with `prior: <last result>.prior`. The gate still decides whether earlier reviews count.
+
+## Engine contract
+
+`args` for `forge-loop` (absolute paths everywhere; the engine validates and returns `INVALID` with the reasons):
+
+```jsonc
+{
+  "runId": "KAN-1234-r1", "key": "KAN-1234", "goal": "<one sentence>",
+  "stages": ["implement", "checks", "simplify", "verify"],   // any subset, fixed order
+  "repo": "/abs/app/repo", "baseRef": "dev", "skillDir": "<realpath of ${CLAUDE_SKILL_DIR}>",
+  "spec":  { "text": "<task text>", "jira": "/abs/jira.md", "criteria": "/abs/criteria.md", "design": "/abs/design" },
+  "rules": { "files": ["/abs/repo/conventions.md", "/abs/repo/AGENTS.md", "…"], "principles": ["<bullet>", "…"] },
+  "checks": { "format": "npm run fm:fix", "typecheck": "npm run ts", "lint": "npm run lint:check", "test": "npm test", "baseline": "/abs/baseline.md" },
+  "tasks": [{ "id": "T1", "title": "…", "spec": "…", "files": [{ "path": "src/x.ts", "op": "edit" }],
+              "patterns": ["Strategy for export formats (exemplar src/importers.ts:12)"], "dependsOn": [],
+              "design": ["/abs/design/02-list.png"], "verify": ["AC3"], "cwd": "/abs (backlog worktrees only)",
+              "done": false, "answer": null }],
+  "ui": { "workspace": "/abs/ui-checks", "app": "mts-next", "key": "KAN-1234", "author": true },   // or null
+  "findings": [{ "title": "…", "file": "src/x.ts", "line": 12, "problem": "…", "fix": "…" }],     // optional: fix these first
+  "answers": [{ "question": "…", "answer": "…" }],                                                 // optional: binding answers to earlier questions
+  "prior": "<result.prior of the previous engine run>",                                            // optional: tree, lanes, attempts, fixLog, owners, findings ledger, seq, criteria
+  "resetAttempts": false,                                                                          // true on a guided relaunch after a stuck STOPPED
+  "config": {
+    "maxCycles": 5, "implementer": "claude", "taskFit": "codex", "builtinReview": false, "simplify": true, "strictFiles": true,
+    "efforts": { "implement": "high", "fix": "high", "review": "high", "taskFit": "high", "ui": "high", "simplify": "medium", "checks": "low", "convert": "low" },
+    "developerDoc": "/abs/…/agents/developer.md",                                            // optional; Codex implementers read it (default: <skillDir>/../../agents/developer.md)
+    "codex": { "model": "<id from ~/.codex/config.toml>" },                                   // or null
+    "localModels": "/abs/local-dev skill dir",                                               // optional
+    "agents": { "developer": "developer", "reviewer": "reviewer", "ui": "ui-checker", "codex": "codex:codex-rescue" }
+  },
+  "dryRun": false
+}
+```
+
+- `agents`: the names the agent registry shows. When forge is installed as a marketplace plugin they are namespaced (`forge:developer`, `forge:reviewer`, `forge:ui-checker`).
+- `ui.author`: draft the specs in parallel with the implementation (new tasks); `false` when the specs exist.
+- Typical calls: a task → all four stages; a fix after the gate or the audit → `["checks", "verify"]` + `findings` + `prior`; a backlog wave → see `backlog.md`.
+- `dryRun: true` validates the args and returns the plan (levels, lanes, efforts) without spawning anything.
+- Result fields: `status, reason, questions, tree, lanesRequired, lanes, cycles, attempts, tasks, owners, patterns, findings{open,fixed,dismissed,nonBlocking}, ui, criteria, simplify, checks, decisions, prior` (backlog waves: `status: "WAVE"` with per-task `tasks`).
+- `config.strictFiles`: `true` in task mode (the user approved an exact file list), `false` in auto and backlog.

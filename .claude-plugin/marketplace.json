@@ -8,20 +8,22 @@
   },
   "plugins": [
     {
-      "name": "dev-pipeline",
-      "source": "./plugins/dev-pipeline",
-      "description": "End-to-end engineering pipeline skill (research → approved proposal → approved task plan → implement → verify → commit) plus the team git-flow commit skill and the five subagents the pipeline delegates to.",
+      "name": "forge",
+      "source": "./plugins/forge",
+      "description": "One orchestrator for the whole dev loop: repo rule docs → parallel research → approved proposal with a design-pattern plan → the forge-loop Workflow engine (parallel developers, checks vs baseline, /simplify, review ∥ Codex task-fit ∥ Playwright UI check, escalating fix rounds until green on one tree) → scripted gate → commit → audit. Single tasks, Jira keys end to end (--auto), never-stopping backlogs.",
       "author": {
         "name": "erslee"
       },
       "category": "workflow",
       "keywords": [
         "workflow",
+        "orchestrator",
         "pipeline",
-        "git",
-        "commit",
+        "agents",
         "code-review",
-        "agents"
+        "playwright",
+        "design-patterns",
+        "jira"
       ]
     },
     {
@@ -38,22 +40,6 @@
         "english",
         "esl",
         "prompt"
-      ]
-    },
-    {
-      "name": "ui-check",
-      "source": "./plugins/ui-check",
-      "description": "Jira-driven UI checks: Jira task → approved criteria → per-task Playwright specs (kept up to date on re-run) → defects.md for a fixing agent. Includes the ui-checker subagent.",
-      "author": {
-        "name": "erslee"
-      },
-      "category": "testing",
-      "keywords": [
-        "playwright",
-        "ui",
-        "qa",
-        "jira",
-        "figma"
       ]
     }
   ]
