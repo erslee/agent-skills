@@ -33,6 +33,7 @@ Walk these in order. Stay silent on any category that's clean; don't narrate the
    - Effects on existing callers of changed code: grep each changed symbol whose meaning changed and check every caller, not only those in the diff.
    - Lifecycle: transient vs lasting failures, cold start, account switch, feedback shown where the user is looking, the longest UI label fitting its control.
    - Docs and specs still describing the old behaviour.
+   - UI changes in a repo with golden tests: the changed pictures are in the diff and match the task (open them); a pictured screen that changed without its picture updated means the goldens weren't run.
    - Injection, secrets, unsafe deserialization.
 2. **Simplicity.** Complexity the task doesn't need: a new layer, wrapper, abstraction, option, config, helper or file with one caller or no present use; code for cases the task doesn't have; a longer or more indirect solution where a shorter, plainer one does the same. Write the simpler version in `fix`.
 3. **Design principles.**

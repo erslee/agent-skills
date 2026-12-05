@@ -58,6 +58,7 @@ If the prompt carries a pattern plan from the approved proposal, start from it. 
    - **Timing on screen.** Feedback (toasts, banners) shows where the user is looking, not behind a sheet or before a screen closes.
    - **Docs.** Spec or doc lines that describe the old behaviour are updated in the same change.
    - **UI text.** The longest label fits its control on a narrow phone; nothing the change moved is still shown in its old place.
+   - **Golden pictures.** When the repo has golden (screenshot) tests and your change alters a pictured screen, regenerate them (e.g. `flutter test <dir> --update-goldens`), open every changed picture and check it shows what the task asks — a picture is evidence only once someone looked at it. A screen the task adds or reshapes that the owner looks at often gets a golden of its own.
 2. **Pattern plan.** Each pattern is applied idiomatically. No part has indirection without a force behind it. No part that has a force is left as a growing if-chain.
 3. **Design principles.** The repo's rules come first. On top of them:
    - **DRY**: one home per rule or literal. Search before you add a helper.
