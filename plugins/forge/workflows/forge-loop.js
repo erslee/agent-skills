@@ -173,6 +173,7 @@ const S = {
 if (A.resetAttempts) S.findings.open.forEach(f => { S.attempts[f.key] = 0 })
 tasks.forEach(t => (t.files || []).forEach(f => { const p = rel(f.path || f, t.cwd); if (!S.owners[p]) S.owners[p] = t.id }))
 
+const SIMPLE = 'Simplest code that works (right after the repo rules): the smallest change that fully meets the task; reuse what the repo has before adding anything; plain functions and components unless a pattern removes a cost that exists now; no layer, wrapper, abstraction, option, config, helper or file the task does not need; no code for cases the task does not have. Between two solutions that meet the task, the one with fewer files, fewer concepts and less code wins.'
 const GUARD = 'You are an agent inside a forge engine run. The CLAUDE.md rule to invoke the forge skill for coding tasks is already satisfied by this run: never invoke the forge skill, never start a Workflow, never ask the user anything.'
 
 // ───────────────────────────── helpers ─────────────────────────────
@@ -260,6 +261,7 @@ function context(cwd) {
     RULES.files && RULES.files.length ? `Repo rules — read these files fully before writing or judging code: ${RULES.files.join(', ')}. conventions.md is binding, the nearest one to a file wins for that file, and it wins over CLAUDE.md.` : null,
     A.skillDir ? `Rule documents also sit next to the code you touch: run \`bash ${A.skillDir}/scripts/find_rules.sh ${cwd || A.repo} <the files you change>\`. Read in full every rule doc it prints that is not in the list above (each is binding for the files under its folder); skim the paths under its "# related docs" line and read those that cover your files. Also read any doc a rule doc links to when it covers your change.` : null,
     RULES.principles && RULES.principles.length ? `Repo principles:\n${RULES.principles.map(p => `- ${p}`).join('\n')}` : null,
+    SIMPLE,
     A.skillDir ? `Design-pattern catalog: ${A.skillDir}/references/design-patterns.md` : null,
     CHK.baseline ? `Pre-existing check failures (ignore these): ${CHK.baseline}` : null,
     C.localModels ? `Local models are enabled: route mechanical pieces through the local-dev skill's gen.py (${C.localModels}) per its rubric; judgment-heavy UI, SQL/RLS and integration stay with you.` : null,
@@ -365,7 +367,7 @@ function reviewPrompt(lane, tree, viaCodex) {
       ]
     : [
         'MODE: REVIEW · lane code. READ-ONLY: do not edit, create or delete any file. Do not commit.',
-        'Walk your full checklist: correctness and security first, then the design principles, the design-pattern fit (a missing pattern where a real force is present, or a pattern adding indirection with no force behind it), then the repo rules and every conventions.md rule.',
+        'Walk your full checklist: correctness and security first, then simplicity (complexity the task does not need), then the design principles, the design-pattern fit (a missing pattern where a real force is present, or a pattern adding indirection with no force behind it), then the repo rules and every conventions.md rule.',
       ]
   return [
     ...head,
@@ -373,7 +375,7 @@ function reviewPrompt(lane, tree, viaCodex) {
     reviewScope(lane, tree),
     earlier.length ? `Earlier blocking findings, now claimed fixed — confirm each in "confirmed":\n${earlier.map(f => `- ${f.id}: ${f.file} — ${f.title} (fix: ${f.change || '?'})`).join('\n')}` : null,
     dismissed.length ? `Findings the fixer dismissed, with the reason — accept or reject each in "confirmed"; re-raise one only when the reason is wrong:\n${dismissed.map(f => `- ${f.id}: ${f.file} — ${f.title}; dismissed because: ${f.reason || '?'}`).join('\n')}` : null,
-    'Severity: BLOCKING = a bug, a security issue, a conventions.md violation, a missing or partial requirement. Everything else is NON_BLOCKING. When you report a problem that was already reported earlier, set "sameAs" to its id.',
+    'Severity: BLOCKING = a bug, a security issue, a conventions.md violation, a missing or partial requirement, or needless complexity (category "simplicity") when "fix" names the concrete simpler version. Everything else is NON_BLOCKING. When you report a problem that was already reported earlier, set "sameAs" to its id.',
     'verdict = PASS only when there is no BLOCKING finding.',
     viaCodex ? 'For each finding give: severity BLOCKING or NON-BLOCKING, file:line, what is wrong, and the fix in one line; per criterion give done / partial / missing. End your report with exactly one line `VERDICT: PASS` (no blocking findings) or `VERDICT: FAIL (<n> blocking)`.' : null,
   ].filter(Boolean).join('\n')
@@ -436,7 +438,11 @@ async function withRetry(label, run) {
 }
 
 async function codexRun(kind, text, write, eff, cwd, label, phaseName) {
-  const raw = await agent(codexTask(text, write, eff), { agentType: AG.codex, label: `${label}:codex`, phase: phaseName })
+  // An agent type the session doesn't have throws: that is Codex being down, so the
+  // callers fall back to Claude instead of the whole run stopping (T-ride-speed run 2).
+  let raw
+  try { raw = await agent(codexTask(text, write, eff), { agentType: AG.codex, label: `${label}:codex`, phase: phaseName }) }
+  catch (e) { return { error: `Codex agent unavailable: ${(e && e.message) || e}` } }
   if (!raw || !String(raw).trim()) return null
   return agent(convertPrompt(kind, String(raw), cwd), { schema: kind === 'review' ? REVIEW_SCHEMA : DEV_SCHEMA, effort: EFF.convert, label: `${label}:convert`, phase: phaseName })
 }

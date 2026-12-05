@@ -3,7 +3,8 @@
 One orchestrator for the whole development loop. It replaces the earlier `dev-pipeline`, `auto-mode`, `autodev`, `commit` and `ui-check` skills and their seven agents.
 
 ```
-/forge <task text | JIRA-KEY>         approve proposal + pattern plan + task plan, then it runs to a verified commit
+/forge <task text | JIRA-KEY>         small change: quick path; otherwise approve proposal + task plan, then it runs to a verified commit
+/forge --quick | --full <task>         force the path
 /forge --auto KAN-1234 [--push]        Jira task end to end, no questions, every decision logged
 /forge backlog ~/notes/sprint.md       never-stopping parallel waves over a task file, in git worktrees
 /forge ui KAN-1234                     Playwright UI check against the Jira criteria and design only
@@ -11,6 +12,10 @@ One orchestrator for the whole development loop. It replaces the earlier `dev-pi
 ```
 
 ## How it works
+
+**Quick path** — a change one developer builds in one sitting (one obvious approach, no parallel parts — roughly ≤ 10 files / 400 lines — no new external dependency, no design to match; migrations and contract changes are fine when every caller is in the repo and tested locally): the main session writes it, runs the checks and a pre-review self-check (callers, requirements, failure paths, docs, UI text), one `reviewer` checks it (code + task fit), blocking findings are fixed inline (≤ 2 rounds), and it commits. No research agents, gates, engine, UI check or audit.
+
+**Full path** — everything else:
 
 ```
 main session (skill)                        forge-loop engine (Workflow)
@@ -29,7 +34,7 @@ main session (skill)                        forge-loop engine (Workflow)
 ```
 
 - **Rule docs first.** `scripts/find_rules.sh` finds `conventions.md` (any case), `AGENTS.md`, `CLAUDE.md`, `CONTRIBUTING`, `ARCHITECTURE`, style guides, ADRs and rule folders (`.cursor/rules`, `.claude/rules`, …), from the repo root down to the files a task touches. Every agent reads them and follows them. `conventions.md` wins over `CLAUDE.md`, and the nearest doc wins for a file.
-- **Design patterns.** The `developer` agent researches the repo's existing patterns, splits each change into parts, names the forces on each part, and picks a pattern from `references/design-patterns.md` (or "plain code" when nothing justifies one). It reports a pattern map. The `reviewer` checks pattern fit both ways: a missing pattern where a force exists, and over-engineering where none does.
+- **Simplest code that works.** Every agent writes the smallest change that meets the task and plain code by default. A pattern from `references/design-patterns.md` goes in only where it removes a cost that exists now. The `reviewer` reports needless complexity as a blocking `simplicity` finding when it can name the simpler version, and checks pattern fit both ways.
 - **Loops that converge or stop.** Fix rounds escalate: the same developer, then a fresh one that has to find the root cause first, then Codex or maximum effort with a mandate to question the approach. A finding that survives all three, failures that oscillate, or a hit cap stops the run with the code uncommitted. In backlog mode the task is parked with a question instead.
 - **Evidence, not claims.** A scripted gate runs right before the commit. It checks that the tree hash equals the reviewed tree, that `task.mjs verdict` is PASS, that checks show nothing outside the baseline, and that every criterion checked outside the browser is done.
 

@@ -21,7 +21,7 @@ If the Workflow tool is missing in this session, run the same loop by hand, with
 
 ## Codex
 
-- **Detect:** the `codex:codex-rescue` agent type is listed, or `~/.claude_mts/plugins/cache/openai-codex/codex/*/scripts/codex-companion.mjs` exists.
+- **Detect:** the `codex:codex-rescue` agent type is **listed in this session's agent types**. The companion script existing on disk is not enough: the agent type is per profile, and passing a missing one stopped a run. Not listed → `config.taskFit: "claude"`, `config.codex: null`, one line in `rules.md` (not a decision each run).
 - **Model:** the exact id from `~/.codex/config.toml` (`model = "..."`), lowercase as written. Ids are case-sensitive (`GPT-6.1-Sol` is rejected, `gpt-6.1-sol` works). Never guess alternatives: a rejected model means the lane falls back to Claude, logged.
 - **Effort:** the companion accepts `none|minimal|low|medium|high|xhigh`. forge's `max` maps to `xhigh`. Check the companion's usage line (`node <companion> --help`) before relying on a value.
 - **Preflight:** run the companion's `task-resume-candidate --json` check once, as the `codex:rescue` command instructs.

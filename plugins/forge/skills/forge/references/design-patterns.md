@@ -4,6 +4,8 @@ The forge `developer` plans each change as **parts → forces → pattern** and 
 
 ## 1. How to use it
 
+**Plain code is the default.** Most parts of most changes need no pattern. Reach for this catalog only when a part's force has a cost you can name today (the fit test below); when in doubt, write the plain version.
+
 1. **Split the change into parts**, one responsibility each: a pure rule, a data mapping, a state flow, a side effect, a view, an endpoint.
 2. **Name the forces on each part.** Ask:
    - What varies, and by what (type, mode, role, feature flag)?

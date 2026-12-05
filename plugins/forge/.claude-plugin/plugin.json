@@ -1,8 +1,8 @@
 {
   "$schema": "https://anthropic.com/claude-code/plugin.schema.json",
   "name": "forge",
-  "version": "1.0.0",
-  "description": "One orchestrator for the whole dev loop: research → approved proposal and design-pattern plan → a Workflow engine that implements in parallel, runs checks, /simplify, then review ∥ Codex task-fit ∥ Playwright UI check, and fixes until everything is green on one tree → scripted gate → commit. Single tasks, Jira keys end to end (--auto), and never-stopping backlogs.",
+  "version": "1.1.0",
+  "description": "One orchestrator for the whole dev loop. Small changes: inline edit → one review agent → commit. Everything else: research → approved proposal and design-pattern plan → a Workflow engine that implements in parallel, runs checks, /simplify, then review ∥ Codex task-fit ∥ Playwright UI check, and fixes until everything is green on one tree → scripted gate → commit. Single tasks, Jira keys end to end (--auto), and never-stopping backlogs.",
   "author": { "name": "erslee", "email": "ersleeq@gmail.com" },
   "homepage": "https://github.com/erslee/agent-skills",
   "repository": "https://github.com/erslee/agent-skills",

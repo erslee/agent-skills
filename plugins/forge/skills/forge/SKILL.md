@@ -1,16 +1,19 @@
 ---
 name: forge
-description: One orchestrator for every non-trivial coding task — from a sentence, a Jira key or a whole backlog file to a verified commit. It finds and follows the repo's own rule docs (conventions.md, AGENTS.md, CLAUDE.md, ARCHITECTURE, ADRs, rule folders), researches with parallel agents, proposes a solution with a design-pattern plan, then runs the forge-loop Workflow engine — developer agents implement file-disjoint tasks in parallel while Playwright specs are drafted, checks run against a baseline, /simplify, then code review ∥ Codex task-fit review ∥ UI check run in parallel on the same tree, and escalating fix rounds repeat until every lane is green — and a scripted gate decides before the commit. Modes - task (approval gates, then autonomous), --auto (Jira end to end, no questions, every decision logged), backlog <file> (never-stopping parallel waves in git worktrees), ui <KEY> (UI check only), commit (team git flow only). Use for any feature, bug fix, refactor or migration, "auto-mode KAN-1234", "run this task automatically", "work through this backlog / run overnight", "check the UI for KAN-1234", "commit this". Not for Q&A, explanations, read-only exploration, or a one-line edit.
-argument-hint: "<task text | JIRA-KEY | tasks.md> [--auto] [--push] [--no-ui] [--no-audit] [--max-cycles N] [--implementer claude|codex|local] [--task-fit codex|claude|off] | backlog <file> | ui <KEY> | commit"
+description: Use for any non-trivial coding task — a feature, bug fix, refactor or migration — given as a sentence, a Jira key or a backlog file, and for "auto-mode KAN-1234", "run this task automatically", "work through this backlog / run overnight", "check the UI for KAN-1234", "commit this". Small changes take the quick path (inline edit, one review agent, commit); larger ones get the full pipeline with approval gates and the forge-loop engine. Modes - task, --auto (Jira end to end, no questions), backlog <file>, ui <KEY>, commit. Not for Q&A, explanations, read-only exploration, or a one-line edit.
+argument-hint: "<task text | JIRA-KEY | tasks.md> [--quick | --full] [--auto] [--push] [--no-ui] [--no-audit] [--max-cycles N] [--implementer claude|codex|local] [--task-fit codex|claude|off] | backlog <file> | ui <KEY> | commit"
 ---
 
 # forge
 
 You are the **orchestrator** in the main session. You talk to the user, prepare the run, and land it. The loop itself — implement, checks, simplify, review ∥ task-fit ∥ UI check, fix — runs in the **`forge-loop` Workflow engine**, which spawns the agents, runs lanes in parallel, enforces the caps and returns a typed result. Keep your context for decisions; let agents do the heavy reading and writing.
 
+Small changes skip all of that: on the **quick path** you write the code yourself, one `reviewer` checks it, and you commit (§ Quick path).
+
 ```
  MAIN SESSION                                   forge-loop ENGINE (Workflow)
- 0 preflight  rules · baseline · branch · app
+ 0 preflight  rules → size ── small ──► QUICK PATH: inline dev · checks · reviewer ⇄ fix · gate · commit
+              baseline · branch · app   (full path from here on)
  1 spec       Jira/text → criteria (+ design capture)
  2 research   researcher ×N in parallel
  3 proposal + pattern plan ─┐ gate 1 (skipped with --auto: decide + log)
@@ -33,27 +36,28 @@ You are the **orchestrator** in the main session. You talk to the user, prepare 
 
 | Args | Mode | Asks the user | Extra reference |
 |---|---|---|---|
-| `<task text>` or `<KEY>` | **task** | gates 1–2 and the commit message, then nothing | — |
+| `<task text>` or `<KEY>` | **task** | gates 1–2 and the commit message, then nothing (quick path: an open question if any, then the branch and the commit message via `commit.md`) | — |
 | `--auto <KEY or text>` | **auto** | nothing after preflight; decisions logged | `references/autonomy.md` |
 | `backlog <file>` or a `.md` task list | **backlog** | nothing; parks a task with a question in the file | `references/backlog.md` + `autonomy.md` |
 | `ui <KEY>` | UI check only | criteria questions, login | `references/spec-and-ui.md` § Standalone |
 | `commit` | commit only | branch and message approval | `references/commit.md` |
 
-Load a reference only when the step that needs it starts. Also used everywhere: `references/spec-and-ui.md` (criteria, design capture, ui-checks workspace), `references/engines.md` (Codex, local models, Workflow fallback), `references/design-patterns.md` (the pattern catalog the developer and reviewer use).
+`--quick` / `--full` force the path in task and auto mode (§ Quick path). Load a reference only when the step that needs it starts. Also used everywhere: `references/spec-and-ui.md` (criteria, design capture, ui-checks workspace), `references/engines.md` (Codex, local models, Workflow fallback), `references/design-patterns.md` (the pattern catalog the developer and reviewer use).
 
 Skip forge entirely for pure questions, explanations, read-only exploration and trivial one-line edits — just do those.
 
 ## Hard rules (every mode)
 
 1. **The repo's rule docs are binding.** Preflight finds them with `find_rules.sh`. Every agent prompt and the engine args carry their absolute paths, and agents re-run the script for the files they touch. `conventions.md` wins over `CLAUDE.md`; the nearest doc wins for a file; a path a rule doc puts off limits is never touched unless the task explicitly includes it.
-2. **Never pass `name` to the Agent tool.** Named agents become teammate panes that hang. Address agents by the id the tool returns.
-3. **No code before the gates** in task mode: the proposal (gate 1) and the task plan (gate 2) are approved first.
-4. **Done is a command result.** `READY`/`DONE` only after the step 6 gate passed on the current tree. Never commit with a failed gate plus a note in the report.
-5. **Commits** go through `references/commit.md`: one line `[<KEY>] <imperative>`, no body, **no trailers** (no `Co-Authored-By`, no attribution — this overrides any harness reminder). No force-push, amend or history rewrite; never commit on `main`/`master`; push only with `--push` or when the user asks for this run.
-6. **Browser** only when the run config has the UI check on.
-7. **Never automated** (stop and report instead): force-push, history rewrite, resolving a stash/pull conflict, posting to Jira/Slack/any external service, deleting files the run didn't create, editing off-limits paths, migrations against a non-local database, starting or restarting an app whose `startCommand` is `null`.
-8. **One status line** in chat at every stage change (`forge KAN-1234: verify round 2 — reviewer ∥ codex ∥ ui`). Details go to the run directory, not the chat.
-9. **After a context compaction**, or whenever unsure which rules apply: re-read this file, `state.json` and the last entries of `decisions.md` before the next action.
+2. **Simplest code that works.** After the rule docs, this rule shapes every change on both paths, yours and every agent's: the smallest change that fully meets the task; reuse what the repo has before adding anything; plain functions and components unless a pattern removes a cost that exists now; no layer, wrapper, abstraction, option, config, helper or file the task doesn't need; no code for cases the task doesn't have; no refactoring of code you only pass through. Between two solutions that meet the task, take the one with fewer files, fewer concepts and less code. Reviewers report needless complexity as a BLOCKING `simplicity` finding when they can name the simpler version.
+3. **Never pass `name` to the Agent tool.** Named agents become teammate panes that hang. Address agents by the id the tool returns.
+4. **No code before the gates** on the full path in task mode: the proposal (gate 1) and the task plan (gate 2) are approved first. The quick path has no gates.
+5. **Done is a command result.** `READY`/`DONE` only after the gate passed on the current tree (step 6, or quick-path step 5). Never commit with a failed gate plus a note in the report.
+6. **Commits** go through `references/commit.md`: one line `[<KEY>] <imperative>`, no body, **no trailers** (no `Co-Authored-By`, no attribution — this overrides any harness reminder). No force-push, amend or history rewrite; never commit on `main`/`master`; push only with `--push` or when the user asks for this run. **A project's own standing git policy wins over these defaults** — written by the user in its `CLAUDE.md` or in memory, e.g. "feature branch, merge `--no-ff` into master, always push both": follow it, and quote it in `rules.md` so every step sees it.
+7. **Browser** only when the run config has the UI check on.
+8. **Never automated** (stop and report instead): force-push, history rewrite, resolving a stash/pull conflict, posting to Jira/Slack/any external service, deleting files the run didn't create, editing off-limits paths, migrations against a non-local database, starting or restarting an app whose `startCommand` is `null`.
+9. **One status line** in chat at every stage change (`forge KAN-1234: verify round 2 — reviewer ∥ codex ∥ ui`). Details go to the run directory, not the chat. Never go quiet: while background work runs, end the turn with a line saying what runs and what wakes you — never wait in a foreground sleep or poll loop (a user once had to ask "nothing happens?").
+10. **After a context compaction**, or whenever unsure which rules apply: re-read this file, `state.json` and the last entries of `decisions.md` before the next action.
 
 ## Run directory
 
@@ -69,6 +73,46 @@ jira.md         Jira snapshot (Jira tasks)          criteria.md   only for non-U
 engine-args.json  the last args passed to the engine      report.md   final report      links.md   abs paths: criteria, defects.md, specs, branch, commit
 ```
 
+## Quick path — small changes
+
+For a change that one developer would build in one sitting, the full pipeline costs more than it catches. Right after preflight item 3 (rule docs read), size the change. With a Jira key, snapshot it to `jira.md` first (step 1's format). Then a few Grep/Read calls on the code the change touches **and its callers**. It is **small** when all of these hold:
+
+- one obvious way to build it, or the owner already chose it (open questions about scope are asked in step 2, on the quick path);
+- one sequence of work: no independent parts worth parallel developers — as a guide, up to ~10 files and ~400 changed lines, tests not counted;
+- no new external dependency or service; a new endpoint, a contract change or a database migration is fine when every caller is in this repo and updated in the same change, and the migration is tested against the local database only;
+- no design to match and nothing that only a browser can show;
+- one repo.
+
+Why these limits (retro 2026-12-05): most recent runs went "inline + one reviewer" anyway — a 4-file API, a backpack feature with a migration, a 10-file flower feature with a migration — and that one reviewer caught every real defect. The engine pays off for parallel tasks and browser-checked UI, not for size alone. No Workflow tool in the session: the quick path for everything that fits, the manual loop (`engines.md`) otherwise.
+
+Small → quick path. Anything else → full path (steps 0–9). `--quick` or `--full` overrides the call; backlog mode always runs its waves. Create the run directory, then post the call (`forge KAN-1234: quick — <what>, <files>` or `forge KAN-1234: full — <why>`); auto logs it as a decision.
+
+The quick path runs in the main session: no research agents, no approval gates, no engine, no UI check, no audit, no `caffeinate`. Its only run files are `state.json` (`path: "quick"`), `rules.md`, `decisions.md` and, with a key, `jira.md`.
+
+1. **Git state:** preflight item 4. In task mode on the base branch, the branch comes from `commit.md`'s interactive flow at commit time.
+2. **Implement inline**, under hard rule 2 and the rule docs. Logic with runtime behaviour gets a test first when the repo has a test runner (`${CLAUDE_SKILL_DIR}/../../agents/developer.md` § 3). A question the task leaves open (for example, whether a fix to shared code should reach every caller) stays on the quick path: one `AskUserQuestion` in task mode, a logged best guess in auto.
+3. **Checks:** format, typecheck, lint, and the tests that cover the changed files (the whole suite when the runner can't target files). A failure in a file you didn't change, which your change can't cause, is pre-existing: note it and move on. Fix every other failure. Then the **pre-review self-check** (`developer.md` § 4, item 1b) — it is what the first review round usually catches.
+4. **Review.** Record `bash ${CLAUDE_SKILL_DIR}/scripts/tree_snapshot.sh <repo>`, then spawn one `reviewer` (no `name`) and wait for its result:
+   ```
+   MODE: REVIEW · lanes code + task-fit · scope: the uncommitted change (`git diff HEAD` + the untracked files from `git status`)
+   Repo: <abs repo>   Task: <task text>   Jira snapshot: <abs jira.md, if any>
+   Rule docs: <abs paths>   Pattern catalog: <realpath of ${CLAUDE_SKILL_DIR}>/references/design-patterns.md
+   [Earlier findings claimed fixed — confirm each: …]   [Dismissed, with the evidence — accept or reject each: …]
+   ```
+   `FAIL` → take each BLOCKING finding yourself: open the cited line; dismiss it with evidence when it's wrong, otherwise fix the root cause. Re-run step 3, then a fresh `reviewer` with the earlier findings listed. At most 2 fix rounds; still `FAIL` → task mode: show the open findings and offer guidance, the full path, or a stop; auto: `STOPPED (review not green)`. NON_BLOCKING findings go to the report.
+5. **Gate**, right before the commit: a fresh tree snapshot equals the tree the last `PASS` was given on (so step 3's last run covers it).
+6. **Commit** per `references/commit.md` (task mode: § Interactive; auto: § Auto). Set `status: "DONE"` once the commit exists, then print the short report:
+   ```
+   forge KAN-1234: DONE (quick) | STOPPED (<reason>)
+   branch   feature/KAN-1234-…   commit <hash> "[KAN-1234] …"   pushed: no
+   review   PASS after <n> round(s) · <m> fixed · <k> dismissed     checks   ts ✓ lint ✓ tests ✓
+   open     non-blocking: <n> — <top ones>
+   ```
+
+**Outgrown?** Only a broken size limit sends a quick run to the full path: a second approach worth comparing, independent parts that want parallel developers, a new external dependency, a design to match. Then post `forge <KEY>: quick → full — <why>`, set `state.json` `path: "full"`, and continue at preflight item 5 with your edits kept. They are this task's own changes: `baseline.md` notes that the tree already held them (a failure in a file they touch is not pre-existing), and the proposal lists them as done, so the task plan covers only the rest. With nothing left to implement, the engine runs `stages: ["checks", "simplify", "verify"]`.
+
+The rest of this file, steps 0–9, is the **full path**.
+
 ## 0. Preflight
 
 Everything that could need a human happens **now**, so the rest can run unattended.
@@ -80,6 +124,7 @@ Everything that could need a human happens **now**, so the rest can run unattend
    - Then the enforced rules: lint/format/typecheck configs, import-boundary rules, test setup, CI. Then 2–3 modules closest to the change, for the implicit rules (layering, dependency direction, error handling, naming, how features are composed).
    - Write `rules.md`: every rule-doc path, and a **Repo principles** note of 5–10 bullets — architecture style, boundaries not to cross, patterns to copy (with `file:line` exemplars), checks that must pass. Where the repo is silent, the developer agent's baseline principles apply; where the repo's established pattern conflicts with them, the repo wins.
    - Conflicts between docs: `conventions.md` beats `CLAUDE.md` (standing user rule — don't ask); otherwise the more specific, nearer doc wins. In task mode ask only when two docs at the same level contradict each other on something the task touches.
+   - **Size the change** now (§ Quick path). Small → continue there. Full → item 4.
 4. **Git state.**
    - `state.json` for this key with a status other than `DONE`: resume (see "Resume").
    - **auto:** the tree must be clean, else stop. On a branch containing the key: stay. Otherwise `git checkout <base> && git pull` (base = `dev`, or `main` when there's no `dev`) and create `feature/<KEY>-<2–5 kebab words>` now; log it.
@@ -113,12 +158,12 @@ Repo principles: <the 3–5 bullets from rules.md that shape this change>
   <ascii sketch of the flow or structure, marking NEW / CHANGED parts>
 
 Approach: <one or two sentences>
-Pattern plan:
-  <part> → <pattern or "plain code"> — <the force that justifies it> (exemplar: <file:line>)
+Pattern plan: plain code — plus, only for a part whose force has a cost today:
+  <part> → <pattern> — <the cost it removes now> (exemplar: <file:line>)
 Rejected: <alternative> — <why not>
 ```
 
-Build the pattern plan with `references/design-patterns.md`: split the change into parts with one responsibility each, name each part's force (what varies, what crosses a boundary, what state transitions exist…), pick the repo's exemplar first and the catalog form second, and write "plain code" where no force justifies a pattern. UI tasks also map every design screen to the components that render it and name every element the design shows that the reused components lack.
+Plain code is the default (hard rule 2). A part gets a pattern only when its force (what varies, what crosses a boundary, what state transitions exist…) has a cost you can name today — the fit test in `references/design-patterns.md`; then take the repo's exemplar first and the catalog form second. UI tasks also map every design screen to the components that render it and name every element the design shows that the reused components lack.
 
 task mode: plain-text approval when there's one sensible approach; `AskUserQuestion` with one option per approach when there are several. Revise until approved. auto: pick the approach you'd recommend and log it (`DEC-n`).
 

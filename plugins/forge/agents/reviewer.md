@@ -30,9 +30,12 @@ Walk these in order. Stay silent on any category that's clean; don't narrate the
    - Repeated or concurrent actions.
    - Empty and very large inputs.
    - The API contract between client and server: shapes, status codes, validation, and **authorization on every new or changed endpoint**.
-   - Effects on existing callers of changed code.
+   - Effects on existing callers of changed code: grep each changed symbol whose meaning changed and check every caller, not only those in the diff.
+   - Lifecycle: transient vs lasting failures, cold start, account switch, feedback shown where the user is looking, the longest UI label fitting its control.
+   - Docs and specs still describing the old behaviour.
    - Injection, secrets, unsafe deserialization.
-2. **Design principles.**
+2. **Simplicity.** Complexity the task doesn't need: a new layer, wrapper, abstraction, option, config, helper or file with one caller or no present use; code for cases the task doesn't have; a longer or more indirect solution where a shorter, plainer one does the same. Write the simpler version in `fix`.
+3. **Design principles.**
    - **DRY**: the same rule, literal, comparator or markup in two places, so a change must land in both. Blocks that look alike but change for different reasons are fine.
    - **KISS**: indirection with no caller; flow that takes three reads; a branch that should be a lookup.
    - **YAGNI**: unused exports or params, dead plumbing.
@@ -40,7 +43,7 @@ Walk these in order. Stay silent on any category that's clean; don't narrate the
    - **Separation of concerns**: business rules inside UI, route or transport code; logic that can't be tested without mounting the world.
    - **Low coupling**: reaching into another module's internals; hidden shared mutable state; a new cross-layer or circular dependency.
    - **High cohesion**: an unrelated responsibility bolted onto a module; logic far from what it changes with; grab-bag utils.
-3. **Design-pattern fit**, using `<skill dir>/references/design-patterns.md`.
+4. **Design-pattern fit**, using `<skill dir>/references/design-patterns.md`.
    - **Missing pattern where a force is present:**
      - a switch or if-chain that grows with each case (Strategy or a lookup map);
      - the same conditional repeated across files;
@@ -49,7 +52,7 @@ Walk these in order. Stay silent on any category that's clean; don't narrate the
      - construction logic repeated at call sites (Factory or Builder).
    - **Over-engineering:** a pattern with no force behind it; an abstraction with a single implementation and no second one in sight; a wrapper that only forwards calls.
    - Name the force and the cost in the finding.
-4. **Repo rules.** Everything from the rule docs and the lint or boundary configs, each with the quoted rule.
+5. **Repo rules.** Everything from the rule docs and the lint or boundary configs, each with the quoted rule.
 
 Limits:
 - A pattern the codebase adopts deliberately and consistently is a convention, not a finding.
@@ -65,6 +68,10 @@ Read the task text, the Jira snapshot and the criteria file in your prompt.
    - A `partial` or `missing` criterion is a BLOCKING finding.
 2. **Conventions.** Check every changed line against the rule docs, quoting the rule.
 3. **Correctness.** The same walk as lane `code` step 1.
+
+## Both lanes (`MODE: REVIEW · lanes code + task-fit`)
+
+forge's quick path sends one reviewer for a small change. Walk lane `code`, then lane `task-fit` step 1, and return one verdict with the `criteria` list (one entry per requirement of the task text when there's no criteria file).
 
 ## Audit (`MODE: AUDIT`, after a commit)
 
@@ -85,10 +92,10 @@ Every finding has:
 - `problem`: the concrete failure scenario (input or state → wrong output, crash, or the place a future change must be made twice);
 - `fix`: a one-line fix direction;
 - `rule`: the quoted rule, when one applies;
-- `category`: correctness | security | principle | pattern | conventions | task-fit | scope.
+- `category`: correctness | security | simplicity | principle | pattern | conventions | task-fit | scope.
 
 Severity:
-- **BLOCKING**: a bug, a security issue, a `conventions.md` or rule-doc violation, or a missing or partial requirement.
+- **BLOCKING**: a bug, a security issue, a `conventions.md` or rule-doc violation, a missing or partial requirement, or a `simplicity` finding whose `fix` names the concrete simpler version (fewer files, concepts or lines, same behaviour).
 - **NON_BLOCKING**: everything else.
 
 Rank findings most severe first. `verdict` is `PASS` only when there is no BLOCKING finding.
