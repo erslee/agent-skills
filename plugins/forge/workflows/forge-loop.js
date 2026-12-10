@@ -37,6 +37,7 @@ const DEV_SCHEMA = {
     checks: { type: 'array', items: CHECK },
     decisions: { type: 'array', items: DECISION },
     question: STR,
+    proposals: STRS,
     error: STR,
     summary: STR,
   },
@@ -55,6 +56,11 @@ const CHECKS_SCHEMA = {
   required: ['pass', 'tree', 'ran', 'failures'],
 }
 
+const UNREACHABLE = 'two independent failures in a row, a value nothing produces, an exact tie or floating-point boundary, a timing window shorter than a person can act, unreal data sizes, or a path no caller takes'
+const REACHABLE = `Report a correctness bug only with a "repro": the steps a person takes that end in the failure (UI actions or the requests a real client sends, real-sized data, at most one failed request, reload or dropped connection). A problem that needs ${UNREACHABLE} is not a finding: it is never fixed, so it only costs a round.`
+const SCOPE_DEV = 'Task scope is strict: do only what the task, its approved criteria and the findings you were given ask. Never add work the user has not approved: no extra refactors, clean-ups, renames, hardening, features or fixes of pre-existing problems, however small. Put each such idea in "proposals" for the user instead.'
+const SCOPE_REVIEW = 'Judge only this task\'s scope: a finding must be caused by this change, or be a requirement or criterion of this task. A problem that was there before the change, or an improvement the task did not ask for, is not a finding: put it in "proposals" for the user. Work the change does beyond the task (scope creep) is a BLOCKING finding.'
+
 const FINDING = {
   type: 'object',
   properties: {
@@ -63,6 +69,7 @@ const FINDING = {
     file: STR,
     line: INT,
     problem: STR,
+    repro: STR,
     fix: STR,
     rule: STR,
     category: STR,
@@ -84,7 +91,8 @@ const REVIEW_SCHEMA = {
         required: ['id', 'status'],
       },
     },
-    criteria: { type: 'array', items: { type: 'object', properties: { id: STR, status: { type: 'string', enum: ['done', 'partial', 'missing'] }, evidence: STR }, required: ['id', 'status'] } },
+    criteria: { type: 'array', items: { type: 'object', properties: { id: STR, status: { type: 'string', enum: ['done', 'partial', 'missing', 'deferred'] }, evidence: STR }, required: ['id', 'status'] } },
+    proposals: STRS,
     error: STR,
     summary: STR,
   },
@@ -168,9 +176,12 @@ const S = {
   lastChecks: null,
   codexDown: false,
   seq: prior.seq || 0,
+  freshCounts: [],
+  proposals: (prior.proposals || []).slice(),
 }
 ;['open', 'fixed', 'dismissed', 'nonBlocking'].forEach(k => (S.findings[k] || []).forEach(f => { S.all[f.id] = f }))
 if (A.resetAttempts) S.findings.open.forEach(f => { S.attempts[f.key] = 0 })
+S.seen = new Set(Object.values(S.all).map(f => f.key))
 tasks.forEach(t => (t.files || []).forEach(f => { const p = rel(f.path || f, t.cwd); if (!S.owners[p]) S.owners[p] = t.id }))
 
 const SIMPLE = 'Simplest code that works (right after the repo rules): the smallest change that fully meets the task; reuse what the repo has before adding anything; plain functions and components unless a pattern removes a cost that exists now; no layer, wrapper, abstraction, option, config, helper or file the task does not need; no code for cases the task does not have. Between two solutions that meet the task, the one with fewer files, fewer concepts and less code wins.'
@@ -224,6 +235,21 @@ function mkFinding(lane, f, prefix) {
 }
 function markOpen(items) { items.forEach(f => { if (!S.findings.open.some(x => x.key === f.key)) S.findings.open.push(f) }) }
 function list(items, fmt) { return items && items.length ? items.map(fmt).join('\n') : '(none)' }
+function keepProposals(r) { ((r && r.proposals) || []).forEach(p => { if (!S.proposals.includes(p)) S.proposals.push(p) }) }
+function recurringRules() {
+  const dismissed = new Set(S.findings.dismissed.map(f => f.id))
+  const groups = {}
+  Object.values(S.all).filter(f => f.severity === 'BLOCKING' && (f.category === 'conventions' || f.rule) && !dismissed.has(f.id)).forEach(f => {
+    ;[f.key, f.rule && norm(f.rule).slice(0, 60)].filter(Boolean).forEach(k => { (groups[k] = groups[k] || []).push(f) })
+  })
+  const rules = {}
+  Object.values(groups).filter(g => new Set(g.map(f => f.id)).size >= 2).forEach(g => { const f = g[g.length - 1]; rules[f.rule || f.title] = true })
+  return Object.keys(rules).slice(-10)
+}
+function recurringText() {
+  const found = recurringRules()
+  return found.length ? `Rules reviewers raised more than once so far. Before you finish, grep the lines you changed for each and fix every hit there:\n${found.map(x => `- ${x}`).join('\n')}` : null
+}
 function stop(status, reason, sink) { (sink || S).stop = { status, reason }; log(`${status}: ${reason}`); return false }
 
 function result(status, reason) {
@@ -245,7 +271,9 @@ function result(status, reason) {
     simplify: S.simplify,
     checks: S.lastChecks,
     decisions: S.decisions,
-    prior: { tree: S.tree, lanes: S.lanes, attempts: S.attempts, fixLog: S.fixLog, owners: S.owners, findings: S.findings, seq: S.seq, criteria: S.criteria },
+    proposals: S.proposals,
+    recurring: recurringRules(),
+    prior: { tree: S.tree, lanes: S.lanes, attempts: S.attempts, fixLog: S.fixLog, owners: S.owners, findings: S.findings, seq: S.seq, criteria: S.criteria, proposals: S.proposals },
   }
 }
 
@@ -261,6 +289,7 @@ function context(cwd) {
     RULES.files && RULES.files.length ? `Repo rules — read these files fully before writing or judging code: ${RULES.files.join(', ')}. conventions.md is binding, the nearest one to a file wins for that file, and it wins over CLAUDE.md.` : null,
     A.skillDir ? `Rule documents also sit next to the code you touch: run \`bash ${A.skillDir}/scripts/find_rules.sh ${cwd || A.repo} <the files you change>\`. Read in full every rule doc it prints that is not in the list above (each is binding for the files under its folder); skim the paths under its "# related docs" line and read those that cover your files. Also read any doc a rule doc links to when it covers your change.` : null,
     RULES.principles && RULES.principles.length ? `Repo principles:\n${RULES.principles.map(p => `- ${p}`).join('\n')}` : null,
+    A.budgets && A.budgets.length ? `Line budgets the user approved for files already over a size limit (growth within its budget is not a finding; beyond it is BLOCKING):\n${A.budgets.map(b => `- ${b}`).join('\n')}` : null,
     SIMPLE,
     A.skillDir ? `Design-pattern catalog: ${A.skillDir}/references/design-patterns.md` : null,
     CHK.baseline ? `Pre-existing check failures (ignore these): ${CHK.baseline}` : null,
@@ -297,6 +326,8 @@ function implementPrompt(t) {
     t.verify && t.verify.length ? `Criteria this task must satisfy: ${t.verify.join(', ')}. A criterion tagged "(verify: unit test)" gets a test whose title starts with its id.` : null,
     t.answer ? `Answer to your earlier question: ${t.answer}` : null,
     others.length ? `Tasks running in parallel in the same tree (do not edit their files):\n${others.map(o => `- ${o.id}: ${(o.files || []).map(f => f.path || f).join(', ')}`).join('\n')}` : null,
+    SCOPE_DEV,
+    recurringText(),
     `Checks to run on what you changed: ${checksText()}.`,
   ].filter(Boolean).join('\n')
 }
@@ -312,9 +343,11 @@ function fixPrompt(owner, items, level, cwd, exclusive) {
     task ? `The task these files belong to: ${task.id} — ${task.title}\n${task.spec || ''}` : null,
     task && task.answer ? `Answer to an earlier question about this task (binding): ${task.answer}` : null,
     filesRule('the files this run changed and the approved files'),
+    SCOPE_DEV,
+    recurringText(),
     '',
-    'Findings to resolve. Check each one first: open the cited file:line. If it is plainly wrong (the code does not do that, the rule does not exist), mark it DISMISSED with the evidence. Otherwise find the root cause, then make the smallest correct fix. Never weaken a test or a check to make it pass.',
-    items.map(f => `- [${f.id}] ${f.lane} · ${f.severity || 'BLOCKING'} · ${f.file}${f.line ? ':' + f.line : ''} — ${f.title}: ${f.problem}${f.fix ? `\n  suggested: ${f.fix}` : ''}${f.rule ? `\n  rule: ${f.rule}` : ''}${f.rejected ? `\n  the reviewer rejected an earlier dismissal: ${f.rejected}` : ''}`).join('\n'),
+    `Findings to resolve. Check each one first: open the cited file:line. If it is plainly wrong (the code does not do that, the rule does not exist), mark it DISMISSED with the evidence. A bug no person can reach (its repro needs ${UNREACHABLE}) is DISMISSED as "unreachable — <why>"; write no code for it. A finding that asks for work outside the task (a pre-existing problem, an improvement nobody asked for) is DISMISSED as "out of scope — needs user approval". Otherwise find the root cause, then make the smallest correct fix. Never weaken a test or a check to make it pass.`,
+    items.map(f => `- [${f.id}] ${f.lane} · ${f.severity || 'BLOCKING'} · ${f.file}${f.line ? ':' + f.line : ''} — ${f.title}: ${f.problem}${f.repro ? `\n  repro: ${f.repro}` : ''}${f.fix ? `\n  suggested: ${f.fix}` : ''}${f.rule ? `\n  rule: ${f.rule}` : ''}${f.rejected ? `\n  the reviewer rejected an earlier dismissal: ${f.rejected}` : ''}`).join('\n'),
     prev.length ? `Earlier attempts that did NOT resolve these:\n${prev.join('\n')}\nDo not repeat them. Reproduce or trace the failure, state the root cause, then fix that.` : null,
     level >= LADDER ? 'This is the last attempt before the run stops. Step back: if the finding means the approach or the plan is wrong, fix the approach rather than patching the symptom, and say so in the summary.' : null,
     exclusive && mine.length ? `Files you own in this round: ${mine.join(', ')}` : null,
@@ -356,9 +389,9 @@ function reviewPrompt(lane, tree, viaCodex) {
     ? [
         'MODE: REVIEW · lane task-fit. READ-ONLY: do not edit, create or delete any file. Do not commit.',
         'Report under these headings, as findings:',
-        '1. TASK FIT — does the change do what the task text and every acceptance criterion ask? Give each requirement/criterion a status done / partial / missing with file:line in "criteria". Flag behaviour the task did not ask for (scope creep). Criteria tagged "(verify: unit test)" or "(verify: review)" are not covered by any browser check: name the test that proves each (and whether it really asserts it) or trace the code path.',
+        `1. TASK FIT — does the change do what the task text and every acceptance criterion ask? Give each requirement/criterion a status done / partial / missing${UI ? ' / deferred' : ''} with file:line in "criteria".${UI ? ' "deferred" is only for a criterion the UI check covers (not tagged "(verify: …)") whose code is in place, so that only a browser or test data can decide it.' : ' No UI check runs in this run: never use "deferred".'} A partial or missing criterion is reported once, as the finding that names its cause, with the criterion id in its title — never as a separate roll-up. Flag behaviour the task did not ask for (scope creep). Criteria tagged "(verify: unit test)" or "(verify: review)" are not covered by any browser check: name the test that proves each (and whether it really asserts it) or trace the code path.`,
         '2. CONVENTIONS — every changed line against conventions.md: quote the rule (file + section) for each violation.',
-        '3. CORRECTNESS — walk the error and failure paths (request fails, times out, partial success), loading and stuck states, repeated or concurrent actions, empty and large inputs, the API contract between client and server (shapes, status codes, validation, authorization on every new or changed endpoint), and the effects on existing callers of changed code.',
+        'The code lane owns the correctness walk (bugs, failure paths, races, inputs): do not repeat it here.',
       ]
     : lane === 'builtin'
     ? [
@@ -375,9 +408,11 @@ function reviewPrompt(lane, tree, viaCodex) {
     reviewScope(lane, tree),
     earlier.length ? `Earlier blocking findings, now claimed fixed — confirm each in "confirmed":\n${earlier.map(f => `- ${f.id}: ${f.file} — ${f.title} (fix: ${f.change || '?'})`).join('\n')}` : null,
     dismissed.length ? `Findings the fixer dismissed, with the reason — accept or reject each in "confirmed"; re-raise one only when the reason is wrong:\n${dismissed.map(f => `- ${f.id}: ${f.file} — ${f.title}; dismissed because: ${f.reason || '?'}`).join('\n')}` : null,
-    'Severity: BLOCKING = a bug, a security issue, a conventions.md violation, a missing or partial requirement, or needless complexity (category "simplicity") when "fix" names the concrete simpler version. Everything else is NON_BLOCKING. When you report a problem that was already reported earlier, set "sameAs" to its id.',
+    SCOPE_REVIEW,
+    REACHABLE,
+    'Severity: BLOCKING = a bug with a repro, a security issue, a conventions.md violation, a missing or partial requirement, work beyond the task (category "scope"), or needless complexity (category "simplicity") when "fix" names the concrete simpler version. Everything else is NON_BLOCKING. When you report a problem that was already reported earlier, set "sameAs" to its id.',
     'verdict = PASS only when there is no BLOCKING finding.',
-    viaCodex ? 'For each finding give: severity BLOCKING or NON-BLOCKING, file:line, what is wrong, and the fix in one line; per criterion give done / partial / missing. End your report with exactly one line `VERDICT: PASS` (no blocking findings) or `VERDICT: FAIL (<n> blocking)`.' : null,
+    viaCodex ? `For each finding give: severity BLOCKING or NON-BLOCKING, file:line, what is wrong, the repro for a bug, its category (correctness | security | simplicity | principle | pattern | conventions | task-fit | scope), and the fix in one line; per criterion give done / partial / missing${UI ? ' / deferred' : ''}. Work the change does beyond the task is a BLOCKING scope finding; list pre-existing problems and improvements nobody asked for as proposals, not findings. End your report with exactly one line \`VERDICT: PASS\` (no blocking findings) or \`VERDICT: FAIL (<n> blocking)\`.` : null,
   ].filter(Boolean).join('\n')
 }
 
@@ -385,6 +420,7 @@ function uiPrompt(mode) {
   return [
     `MODE: ${mode.toUpperCase()} · UI check for ${UI.key}.`,
     `Workspace: ${UI.workspace} · app: ${UI.app} · app repo: ${A.repo} (read only).`,
+    UI.approval ? `The user approved this browser check for ${UI.key} in their own words: "${UI.approval}". This is the explicit per-task yes a saved browser rule asks for.` : null,
     RULES.files && RULES.files.length ? `App rules (for selectors and structure, never edited): ${RULES.files.join(', ')}` : null,
     `Criteria: ${UI.workspace}/tasks/${UI.key}/criteria.md · design: ${UI.workspace}/tasks/${UI.key}/design/ (notes.md + every *.png).`,
     'Design fidelity rule: layout, wording, element order, structure and states follow the design (a deviation is major); controls (inputs, selects, buttons, chips, tabs) use the app\'s existing variants (not a defect when they do).',
@@ -420,7 +456,7 @@ function convertPrompt(kind, raw, cwd) {
   return [
     `MODE: CONVERT. Below is the raw report of a Codex ${kind === 'review' ? 'read-only review' : kind === 'fix' ? 'fix run' : 'implementation run'} in ${cwd}.`,
     kind === 'review'
-      ? 'Convert it into the output schema: one finding per item it reports (keep file:line and severity; anything it calls blocking is BLOCKING). Map every per-criterion status it gives into "criteria" (done / partial / missing, with its evidence) and every confirmation of an earlier finding into "confirmed" (keep the ids it was given). verdict = PASS only when its VERDICT line says PASS and nothing is blocking. No VERDICT line, an error, or an empty report → verdict FAIL and "error" set to what happened.'
+      ? 'Convert it into the output schema: one finding per item it reports (keep file:line, severity, category and repro; anything it calls blocking is BLOCKING). Map every per-criterion status it gives into "criteria" (done / partial / missing / deferred, with its evidence), every proposal into "proposals" and every confirmation of an earlier finding into "confirmed" (keep the ids it was given). verdict = PASS only when its VERDICT line says PASS and nothing is blocking. No VERDICT line, an error, or an empty report → verdict FAIL and "error" set to what happened.'
       : `cd ${cwd} and run \`git status --porcelain\` to list the files that changed; convert the report into the output schema: status ${done} when it finished, NEEDS_DECISION when it stopped on a question (put it in "question"), BLOCKED with the reason otherwise.${kind === 'fix' ? ' Give one "findings" entry per finding id it addressed.' : ''} If the Codex run itself failed (rate or spend limit, model rejected, sandbox or tool error) set "error" to the exact message.`,
     'Do not edit any file and do not judge the code yourself.',
     GUARD,
@@ -469,6 +505,7 @@ async function implementTask(t) {
 
 function recordDev(r, ownerId, cwd) {
   if (!r) return
+  keepProposals(r)
   ;(r.files || []).forEach(f => { const p = rel(f.path, cwd); if (!S.owners[p] && ownerId && ownerId !== 'all') S.owners[p] = ownerId })
   ;(r.patterns || []).forEach(p => S.patterns.push(Object.assign({ task: ownerId }, p)))
   ;(r.decisions || []).forEach(d => S.decisions.push(Object.assign({ task: ownerId }, d)))
@@ -626,6 +663,7 @@ async function verifyLoop() {
     S.cycles.verify = round
     let blocking = []
     let halt = null
+    const gaps = []
     for (let i = 0; i < todo.length; i++) {
       const lane = todo[i]
       const r = res[i]
@@ -648,6 +686,7 @@ async function verifyLoop() {
       }
       if (r.error && lane !== 'taskFit') { halt = halt || `lane ${lane} errored: ${r.error}`; continue }
       if (lane === 'taskFit' && r.criteria) S.criteria = r.criteria
+      keepProposals(r)
       let rejectedHere = 0
       ;(r.confirmed || []).forEach(c => {
         const prev = S.findings.fixed.concat(S.findings.dismissed).find(f => f.id === c.id)
@@ -659,20 +698,25 @@ async function verifyLoop() {
         rejectedHere++
       })
       const lanePrefix = lane === 'taskFit' ? 'T' : lane === 'builtin' ? 'B' : 'R'
-      const found = (r.findings || []).map(f => mkFinding(lane, f, lanePrefix))
+      const found = (r.findings || []).map(f => mkFinding(lane, f.severity === 'BLOCKING' && f.category === 'correctness' && !String(f.repro || '').trim() ? Object.assign({}, f, { severity: 'NON_BLOCKING' }) : f, lanePrefix))
       found.filter(f => f.severity !== 'BLOCKING').forEach(f => { if (!S.findings.nonBlocking.some(x => x.key === f.key)) S.findings.nonBlocking.push(f) })
       const block = found.filter(f => f.severity === 'BLOCKING')
-      const missing = (r.criteria || []).filter(c => c.status !== 'done' && !block.some(f => (f.title + f.problem).includes(c.id)))
-      missing.forEach(c => block.push(mkFinding(lane, { title: `criterion ${c.id} ${c.status}`, severity: 'BLOCKING', file: '-', problem: c.evidence || `criterion ${c.id} is ${c.status}`, fix: `complete ${c.id}` }, lanePrefix)))
-      if (r.verdict === 'PASS' && !block.length && !rejectedHere) { S.lanes[lane] = { tree, round }; continue }
+      const open = (r.criteria || []).filter(c => c.status === 'partial' || c.status === 'missing' || (c.status === 'deferred' && !UI))
+      if (r.verdict === 'PASS' && !block.length && !open.length && !rejectedHere) { S.lanes[lane] = { tree, round }; continue }
       if (!block.length && rejectedHere) continue
+      if (!block.length && open.length) { open.forEach(c => gaps.push({ lane, c, lanePrefix })); continue }
+      if (!block.length && (r.findings || []).some(f => f.severity === 'BLOCKING')) { S.lanes[lane] = { tree, round }; continue }
       if (!block.length) block.push(mkFinding(lane, { title: `${lane} verdict FAIL without findings`, severity: 'BLOCKING', file: '-', problem: r.summary || 'no detail', fix: 're-check' }, lanePrefix))
       blocking = blocking.concat(block)
     }
+    if (!blocking.length) gaps.forEach(({ lane, c, lanePrefix }) => blocking.push(mkFinding(lane, { title: `criterion ${c.id} ${c.status}`, severity: 'BLOCKING', file: '-', problem: c.evidence || `criterion ${c.id} is ${c.status}`, fix: `complete ${c.id}` }, lanePrefix)))
     const seen = {}
     blocking = blocking.filter(f => (seen[f.key] ? false : (seen[f.key] = true)))
     if (halt) { markOpen(blocking); return stop('STOPPED', halt) }
     if (!blocking.length) continue
+    const fresh = new Set(blocking.filter(f => !f.rejected && !S.seen.has(f.key)).map(f => `${f.file}:${f.line || norm(f.title)}`)).size
+    blocking.forEach(f => S.seen.add(f.key))
+    gaps.forEach(({ lane, c }) => S.seen.add(keyFor(lane, { title: `criterion ${c.id} ${c.status}`, file: '-' })))
     const sig = blocking.map(f => f.key).sort().join('|')
     const stuck = blocking.filter(f => (S.attempts[f.key] || 0) >= LADDER)
     if (stuck.length) { markOpen(blocking); return stop('STOPPED', `stuck after ${LADDER} escalating fix attempts: ${stuck.map(f => `${f.id} ${f.file} — ${f.title}`).slice(0, 5).join(' | ')}`) }
@@ -680,6 +724,13 @@ async function verifyLoop() {
       markOpen(blocking)
       return stop('STOPPED', `fixes oscillate between two failure sets: ${blocking.map(f => f.id).join(', ')}`)
     }
+    const prevFresh = S.freshCounts[S.freshCounts.length - 1]
+    if (fresh > 0 && prevFresh !== undefined && fresh >= prevFresh) {
+      markOpen(blocking)
+      S.questions.push({ task: 'all', question: `Verify round ${round} found ${fresh} new blocking finding(s), not fewer than the last round with new ones (${prevFresh}). Keep fixing, or stop here?` })
+      return stop('NEEDS_DECISION', `not converging: ${fresh} new blocking finding(s) after ${prevFresh}`)
+    }
+    if (fresh > 0) S.freshCounts.push(fresh)
     if (round > MAX) { markOpen(blocking); return stop('STOPPED', `still ${blocking.length} blocking finding(s) after ${MAX} fix rounds: ${blocking.map(f => f.id).slice(0, 10).join(', ')}`) }
     S.history.push(sig)
     const uiOnly = blocking.filter(f => f.lane === 'ui' && f.title === 'ui check incomplete')

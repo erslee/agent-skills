@@ -24,7 +24,7 @@ Small changes skip all of that: on the **quick path** you write the code yoursel
                                             simplify   /simplify on the run diff → checks
                                             verify     reviewer ∥ task-fit (Codex) ∥ ui-checker — same tree
                                             fix        developers per file owner, escalating ─► checks ─► verify
-                                            until every lane is green on ONE tree (caps, stuck/oscillation stop)
+                                            until every lane is green on ONE tree (caps, stuck/oscillation/not-converging stop)
    ◄──────────────────────────────────────  result: READY | NEEDS_DECISION | STOPPED (+ tree, findings, decisions)
  6 gate       scripted: tree == reviewed tree · UI verdict PASS · checks vs baseline · criteria done
  7 commit     references/commit.md (push only with --push)
@@ -58,13 +58,14 @@ Skip forge entirely for pure questions, explanations, read-only exploration and 
 8. **Never automated** (stop and report instead): force-push, history rewrite, resolving a stash/pull conflict, posting to Jira/Slack/any external service, deleting files the run didn't create, editing off-limits paths, migrations against a non-local database, starting or restarting an app whose `startCommand` is `null`.
 9. **One status line** in chat at every stage change (`forge KAN-1234: verify round 2 — reviewer ∥ codex ∥ ui`). Details go to the run directory, not the chat. Never go quiet: while background work runs, end the turn with a line saying what runs and what wakes you — never wait in a foreground sleep or poll loop (a user once had to ask "nothing happens?").
 10. **After a context compaction**, or whenever unsure which rules apply: re-read this file, `state.json` and the last entries of `decisions.md` before the next action.
+11. **Task scope is strict**, for you and every agent: do only what the task, its approved criteria and the findings ask. Extra work is never done without the user's approval. That means refactors, clean-ups, hardening, fixes of pre-existing problems, and follow-ups you'd like to add. Collect it as **proposals**: the engine's `result.proposals`, a quick-path reviewer's `proposals`, and findings dismissed as out of scope. Task mode asks the user; auto and backlog list them in the report.
 
 ## Run directory
 
 `FORGE_HOME` = `~/dev/mts/forge` when `~/dev/mts` exists, else `~/.forge`. One folder per task: `$FORGE_HOME/<KEY>/` (backlog runs: `$FORGE_HOME/backlog/<run-id>/`, see `backlog.md`). It sits outside every repo, so commits never pick it up. On a repeat run for the same key, append a `## Run <n> — <date>` section to each log; never overwrite.
 
 ```
-state.json      mode, key, repo, branch, base, stage, status, engine runIds, last result tree, cycles — rewrite at every stage change, before the next action
+state.json      mode, key, repo, branch, base, stage, status, engine runIds, last result tree, cycles, browserApproval {quote, at} — rewrite at every stage change, before the next action
 decisions.md    DEC-1, DEC-2, … every choice made without asking (format in autonomy.md); task mode logs auto-answered engine decisions here too
 timeline.md     one line per stage change: time · stage · result
 baseline.md     check commands, exit codes and failures on the starting tree
@@ -99,7 +100,7 @@ The quick path runs in the main session: no research agents, no approval gates, 
    Rule docs: <abs paths>   Pattern catalog: <realpath of ${CLAUDE_SKILL_DIR}>/references/design-patterns.md
    [Earlier findings claimed fixed — confirm each: …]   [Dismissed, with the evidence — accept or reject each: …]
    ```
-   `FAIL` → take each BLOCKING finding yourself: open the cited line; dismiss it with evidence when it's wrong, otherwise fix the root cause. Re-run step 3, then a fresh `reviewer` with the earlier findings listed. At most 2 fix rounds; still `FAIL` → task mode: show the open findings and offer guidance, the full path, or a stop; auto: `STOPPED (review not green)`. NON_BLOCKING findings go to the report.
+   `FAIL` → take each BLOCKING finding yourself: open the cited line; dismiss it with evidence when it's wrong or when no person can reach it (no `repro` a user could follow — reviewer.md § Only what a person can reach), otherwise fix the root cause. Re-run step 3, then a fresh `reviewer` with the earlier findings listed. At most 2 fix rounds; still `FAIL` → task mode: show the open findings and offer guidance, the full path, or a stop; auto: `STOPPED (review not green)`. NON_BLOCKING findings go to the report.
 5. **Gate**, right before the commit: a fresh tree snapshot equals the tree the last `PASS` was given on (so step 3's last run covers it).
 6. **Commit** per `references/commit.md` (task mode: § Interactive; auto: § Auto). Set `status: "DONE"` once the commit exists, then print the short report:
    ```
@@ -107,6 +108,7 @@ The quick path runs in the main session: no research agents, no approval gates, 
    branch   feature/KAN-1234-…   commit <hash> "[KAN-1234] …"   pushed: no
    review   PASS after <n> round(s) · <m> fixed · <k> dismissed     checks   ts ✓ lint ✓ tests ✓
    open     non-blocking: <n> — <top ones>
+   proposals <n> out-of-scope ideas from the reviewer's `proposals` and yours — task mode asks which to take on; none is done without a yes
    ```
 
 **Outgrown?** Only a broken size limit sends a quick run to the full path: a second approach worth comparing, independent parts that want parallel developers, a new external dependency, a design to match. Then post `forge <KEY>: quick → full — <why>`, set `state.json` `path: "full"`, and continue at preflight item 5 with your edits kept. They are this task's own changes: `baseline.md` notes that the tree already held them (a failure in a file they touch is not pre-existing), and the proposal lists them as done, so the task plan covers only the rest. With nothing left to implement, the engine runs `stages: ["checks", "simplify", "verify"]`.
@@ -176,8 +178,19 @@ T2: <one plain sentence>
   files:    src/…/x.ts (edit) · src/…/y.ts (new)        ← every file, marked new/edit/delete
   patterns: Strategy for the export formats (exemplar src/…/importers.ts:12)
   needs:    T1            criteria: AC3, AV2           design: design/02-list.png
+  budget:   CanvasEditor/index.tsx +0 lines — new state goes to a new hook   ← only for a file already over a size limit
   why:      <1–2 sentences>
 ```
+
+- **Line budgets.** Every file the plan touches that is already over a repo size limit gets a budget the user approves here. The budgets go to the engine as `budgets`, so every agent sees them, and growth within a budget is not a finding.
+- **Decide now.** These are asked before the run config (task mode: batched `AskUserQuestion`; auto: decide and log). Undo, file ownership and PDF scope each stopped a KAN-5707 engine run midway (retro 2026-12-09).
+  - For a UI feature, how it behaves:
+    - with undo and redo;
+    - on read-only designs or without permission;
+    - when a save fails;
+    - in exports and PDFs;
+    - with touch input.
+  - File ownership: grep every symbol the plan changes, and put every file the change needs, callers included, on a card.
 
 - Tasks without a dependency between them must be **file-disjoint**; the engine runs them in parallel. Dependent work is one task or a `needs` edge, never two tasks sharing a file.
 - task mode: show the cards one at a time and always offer "approve all remaining". Re-show a card the user changed, and the later cards it affects. auto: approve as planned.
@@ -189,7 +202,7 @@ T2: <one plain sentence>
 | Implementer | Claude `developer` | Codex (when installed) · local models (when `local-dev` is set up) |
 | Task-fit lane | Codex when installed, else Claude `reviewer` | Claude · off |
 | Effort | `high` for implement, fix, review, task-fit, UI; `medium` simplify; `low` checks | `medium` · `high` · `xhigh` · `max` (`max` only when the user asks) |
-| UI check | on for UI tasks with a workspace app | off |
+| UI check | on for UI tasks with a workspace app | off. The user's yes is recorded word for word in `state.json` `browserApproval` {quote, at} and passed as `ui.approval`, so a saved "browser only with a per-task yes" rule is met without stopping the run. |
 | Commit / push | commit yes (message approved in task mode) · push no | `--push` |
 | Caps | 5 fix rounds per loop, 3 escalation levels per finding | `--max-cycles N` |
 | Extra lanes | built-in `/code-review` lane off | on |
@@ -212,7 +225,7 @@ The user choosing the effort here is what allows setting agent effort in the eng
 | `status` | What you do |
 |---|---|
 | `READY` | Step 6. |
-| `NEEDS_DECISION` | `questions` says who asked (`task` = a task id, or `all`). task mode: ask the user (batched). auto: decide under `autonomy.md` rules; a parking-level question ends the run `STOPPED (needs decision)`. Relaunch with `prior: result.prior` and every answer in `answers` (also in the asking task's `answer`). An implementer's question: same stages, finished tasks marked `"done": true`. A fixer's question: `stages: ["checks", "verify"]` and `findings: result.findings.open`. Log each answer as a decision. |
+| `NEEDS_DECISION` | `questions` says who asked (`task` = a task id, or `all`). task mode: ask the user (batched). auto: decide under `autonomy.md` rules; a parking-level question ends the run `STOPPED (needs decision)`. Relaunch with `prior: result.prior` and every answer in `answers` (also in the asking task's `answer`). An implementer's question: same stages, finished tasks marked `"done": true`. A fixer's question: `stages: ["checks", "verify"]` and `findings: result.findings.open`. Log each answer as a decision. **Exception — `not converging`** (a verify round found at least as many new blocking findings as the last round with new ones): task mode asks "keep fixing or stop" — keep fixing is a fixer's-question relaunch, stop ends the run `STOPPED (not converging)`; auto and backlog never relaunch it: `STOPPED (not converging)`. |
 | `STOPPED` | The reason says which loop, which findings and how many attempts; `findings.open` holds the findings still failing. Code stays uncommitted. task mode: offer to raise the cap, give guidance, or hand over. A guided relaunch passes `prior: result.prior`, the guidance in `answers`, `findings: result.findings.open`, `stages: ["checks", "verify"]` and `resetAttempts: true` (otherwise the stuck findings stop it again at once). auto: report `STOPPED (<reason>)`. |
 | `INVALID` | Your args are wrong: fix them and relaunch. |
 | Workflow error / crash | Relaunch once with `resumeFromRunId` (finished agents replay from cache). A second failure: report it, state left on disk. |
@@ -251,10 +264,11 @@ ui       verdict PASS · 14/14 browser criteria · 2 outside browser (done)   de
 checks   ts ✓ lint ✓ tests ✓ (pre-existing from baseline: none)
 audit    PASSED (earlier findings: 6 fixed · 1 dismissed with reason)
 open     non-blocking findings left: <n> — <top ones>
+proposals <n> out-of-scope ideas waiting for approval — <top ones> (`result.proposals`, findings dismissed as out of scope, and a lint rule for each `result.recurring` rule a linter could enforce)
 decided  <n> on my own — <abs path>/decisions.md (worth checking first: …)
 ```
 
-`DONE` only after the gate passed and the commit exists. Quote the UI verdict exactly as the JSON says. For `STOPPED`: what failed last, what was tried, the state of the working tree.
+Task mode then asks which proposals to take on. Each accepted one is new work for a new run; none is done without that answer. `DONE` only after the gate passed and the commit exists. Quote the UI verdict exactly as the JSON says. For `STOPPED`: what failed last, what was tried, the state of the working tree.
 
 ## Resume
 
@@ -276,10 +290,11 @@ decided  <n> on my own — <abs path>/decisions.md (worth checking first: …)
               "patterns": ["Strategy for export formats (exemplar src/importers.ts:12)"], "dependsOn": [],
               "design": ["/abs/design/02-list.png"], "verify": ["AC3"], "cwd": "/abs (backlog worktrees only)",
               "done": false, "answer": null }],
-  "ui": { "workspace": "/abs/ui-checks", "app": "mts-next", "key": "KAN-1234", "author": true },   // or null
+  "ui": { "workspace": "/abs/ui-checks", "app": "mts-next", "key": "KAN-1234", "author": true, "approval": "<the user's yes, word for word, with date>" },   // or null
+  "budgets": ["src/…/CanvasEditor/index.tsx: +0 lines — new state goes to a new hook"],             // optional: approved at gate 2
   "findings": [{ "title": "…", "file": "src/x.ts", "line": 12, "problem": "…", "fix": "…" }],     // optional: fix these first
   "answers": [{ "question": "…", "answer": "…" }],                                                 // optional: binding answers to earlier questions
-  "prior": "<result.prior of the previous engine run>",                                            // optional: tree, lanes, attempts, fixLog, owners, findings ledger, seq, criteria
+  "prior": "<result.prior of the previous engine run>",                                            // optional: tree, lanes, attempts, fixLog, owners, findings ledger, seq, criteria, proposals
   "resetAttempts": false,                                                                          // true on a guided relaunch after a stuck STOPPED
   "config": {
     "maxCycles": 5, "implementer": "claude", "taskFit": "codex", "builtinReview": false, "simplify": true, "strictFiles": true,
@@ -297,5 +312,5 @@ decided  <n> on my own — <abs path>/decisions.md (worth checking first: …)
 - `ui.author`: draft the specs in parallel with the implementation (new tasks); `false` when the specs exist.
 - Typical calls: a task → all four stages; a fix after the gate or the audit → `["checks", "verify"]` + `findings` + `prior`; a backlog wave → see `backlog.md`.
 - `dryRun: true` validates the args and returns the plan (levels, lanes, efforts) without spawning anything.
-- Result fields: `status, reason, questions, tree, lanesRequired, lanes, cycles, attempts, tasks, owners, patterns, findings{open,fixed,dismissed,nonBlocking}, ui, criteria, simplify, checks, decisions, prior` (backlog waves: `status: "WAVE"` with per-task `tasks`).
+- Result fields: `status, reason, questions, tree, lanesRequired, lanes, cycles, attempts, tasks, owners, patterns, findings{open,fixed,dismissed,nonBlocking}, ui, criteria (done | partial | missing | deferred: a browser criterion left to the UI lane), simplify, checks, decisions, proposals (out-of-scope ideas from agents), recurring (rules raised in 2+ findings), prior` (backlog waves: `status: "WAVE"` with per-task `tasks`).
 - `config.strictFiles`: `true` in task mode (the user approved an exact file list), `false` in auto and backlog.

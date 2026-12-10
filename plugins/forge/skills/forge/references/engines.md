@@ -15,7 +15,7 @@
 If the Workflow tool is missing in this session, run the same loop by hand, with `forge-loop.js` as the spec: read it, then follow its stages in order with the Agent tool.
 - Same stages, same prompts (copy the prompt builders' text), and the same output fields, used as the report format you ask each agent for.
 - Parallel work as parallel `Agent` calls **in one turn**: file-disjoint implement tasks, then the verify lanes (`reviewer` ∥ task-fit ∥ `ui-checker`) on the same tree.
-- Same caps, escalation ladder, stuck and oscillation rules, and per-lane tree tracking (a lane that passed on the current tree is skipped; one that passed on an older tree gets a delta review).
+- Same caps, escalation ladder, stuck, oscillation and not-converging rules, and per-lane tree tracking (a lane that passed on the current tree is skipped; one that passed on an older tree gets a delta review).
 - Never pass `name`; address agents by the returned id.
 - Rewrite `state.json` after every round (tree, lanes, attempts, open findings), so a compaction loses nothing.
 
