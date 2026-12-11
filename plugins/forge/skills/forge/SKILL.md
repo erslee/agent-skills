@@ -24,6 +24,7 @@ Small changes skip all of that: on the **quick path** you write the code yoursel
                                             simplify   /simplify on the run diff → checks
                                             verify     reviewer ∥ task-fit (Codex) ∥ ui-checker — same tree
                                             fix        developers per file owner, escalating ─► checks ─► verify
+                                            (one fixer that ran every check green and reported the tree: no separate checks agent)
                                             until every lane is green on ONE tree (caps, stuck/oscillation/not-converging stop)
    ◄──────────────────────────────────────  result: READY | NEEDS_DECISION | STOPPED (+ tree, findings, decisions)
  6 gate       scripted: tree == reviewed tree · UI verdict PASS · checks vs baseline · criteria done
@@ -59,6 +60,7 @@ Skip forge entirely for pure questions, explanations, read-only exploration and 
 9. **One status line** in chat at every stage change (`forge KAN-1234: verify round 2 — reviewer ∥ codex ∥ ui`). Details go to the run directory, not the chat. Never go quiet: while background work runs, end the turn with a line saying what runs and what wakes you — never wait in a foreground sleep or poll loop (a user once had to ask "nothing happens?").
 10. **After a context compaction**, or whenever unsure which rules apply: re-read this file, `state.json` and the last entries of `decisions.md` before the next action.
 11. **Task scope is strict**, for you and every agent: do only what the task, its approved criteria and the findings ask. Extra work is never done without the user's approval. That means refactors, clean-ups, hardening, fixes of pre-existing problems, and follow-ups you'd like to add. Collect it as **proposals**: the engine's `result.proposals`, a quick-path reviewer's `proposals`, and findings dismissed as out of scope. Task mode asks the user; auto and backlog list them in the report.
+12. **Don't wait on background work you don't need yet.** A simulator build, a data reload, `dev-up` or a long test run in the background doesn't block the next step: go on with the next step that doesn't need it, and only wait where a step does (a home kit run once sat idle 12 minutes on a data reload). In one working tree the next group's developer starts only after the current group is committed: before that it may only research (read-only), or it works in a worktree. Otherwise the gate's tree no longer matches, or one commit mixes two groups.
 
 ## Run directory
 
@@ -92,7 +94,7 @@ The quick path runs in the main session: no research agents, no approval gates, 
 
 1. **Git state:** preflight item 4. In task mode on the base branch, the branch comes from `commit.md`'s interactive flow at commit time.
 2. **Implement inline**, under hard rule 2 and the rule docs. Logic with runtime behaviour gets a test first when the repo has a test runner (`${CLAUDE_SKILL_DIR}/../../agents/developer.md` § 3). A question the task leaves open (for example, whether a fix to shared code should reach every caller) stays on the quick path: one `AskUserQuestion` in task mode, a logged best guess in auto.
-3. **Checks:** format, typecheck, lint, and the tests that cover the changed files (the whole suite when the runner can't target files). A failure in a file you didn't change, which your change can't cause, is pre-existing: note it and move on. Fix every other failure. Then the **pre-review self-check** (`developer.md` § 4, item 1b) — it is what the first review round usually catches.
+3. **Checks:** format, typecheck, lint, and the tests that cover the changed files (the whole suite when the runner can't target files), with the hang guard from `developer.md` § 4 item 6 (per-test timeout, outer limit of about 3× the baseline suite time, rerun file by file on a timeout). A failure in a file you didn't change, which your change can't cause, is pre-existing: note it and move on. Fix every other failure. Then the **pre-review self-check** (`developer.md` § 4, item 1b) — it is what the first review round usually catches.
 4. **Review.** Record `bash ${CLAUDE_SKILL_DIR}/scripts/tree_snapshot.sh <repo>`, then spawn one `reviewer` (no `name`) and wait for its result:
    ```
    MODE: REVIEW · lanes code + task-fit · scope: the uncommitted change (`git diff HEAD` + the untracked files from `git status`)
@@ -131,7 +133,7 @@ Everything that could need a human happens **now**, so the rest can run unattend
    - `state.json` for this key with a status other than `DONE`: resume (see "Resume").
    - **auto:** the tree must be clean, else stop. On a branch containing the key: stay. Otherwise `git checkout <base> && git pull` (base = `dev`, or `main` when there's no `dev`) and create `feature/<KEY>-<2–5 kebab words>` now; log it.
    - **task:** a dirty tree is allowed only if the user confirms those changes belong to this task. On the base branch, propose the branch name in the run config (step 4) and create it right after approval. On a feature branch, confirm committing there in the run config.
-5. **Checks and baseline.** Find the typecheck, lint, test and format commands (`package.json` scripts, rule docs, CI). Run typecheck/lint/tests on the starting tree as background Bash tasks and write `baseline.md` (command, exit code, failures). A failure listed there is pre-existing and never blocks the run. No test runner: write that down; criteria tagged `(verify: unit test)` become `(verify: review)` (log it).
+5. **Checks and baseline.** Find the typecheck, lint, test and format commands (`package.json` scripts, rule docs, CI). Run typecheck/lint/tests on the starting tree as background Bash tasks and write `baseline.md` (command, exit code, failures, and how long the test suite took: the hang guard's outer limit is about 3× that). A failure listed there is pre-existing and never blocks the run. No test runner: write that down; criteria tagged `(verify: unit test)` become `(verify: review)` (log it).
 6. **Engines.** Check the Workflow tool, Codex and local models as `references/engines.md` says. Codex missing or its model rejected: the task-fit lane uses the Claude reviewer (log it, don't stop).
 7. **UI or not.** A task with nothing observable in a browser (backend-only, migration, tooling) has no UI stage — log it. Otherwise follow `spec-and-ui.md` § Workspace and § App and login: sync the ui-checks workspace, probe the app, `node scripts/task.mjs auth --app <app>`. A login is the one question auto mode may ask.
 8. **Keep the Mac awake:** `caffeinate -ims` as a background Bash task (macOS only); stop it with `TaskStop` when the run ends, however it ends. Note once that closing the lid on battery still sleeps the machine.
@@ -193,6 +195,7 @@ T2: <one plain sentence>
   - File ownership: grep every symbol the plan changes, and put every file the change needs, callers included, on a card.
 
 - Tasks without a dependency between them must be **file-disjoint**; the engine runs them in parallel. Dependent work is one task or a `needs` edge, never two tasks sharing a file.
+- **A chain is one task.** When no two tasks could run in parallel (each needs the one before, or they all share files such as the string/l10n files or one big screen), make the group **one task for one developer**, then checks → simplify → verify. A chain of separate tasks only adds a developer start-up (3–5 min of reading) per link; both Christmas engine runs were pure chains and logged 22 "file outside the plan" decisions (retro 2026-12-11). Alternatively, give the shared files to one task so the rest really are file-disjoint.
 - task mode: show the cards one at a time and always offer "approve all remaining". Re-show a card the user changed, and the later cards it affects. auto: approve as planned.
 
 **Run config** (task mode: one `AskUserQuestion` call, up to 4 questions, then show the config as a table; auto/backlog: the defaults below, logged):

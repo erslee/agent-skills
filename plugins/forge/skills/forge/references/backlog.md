@@ -2,6 +2,8 @@
 
 `forge backlog <tasks file>` (or a `.md` task list as the argument). The user has handed over a pool of tasks and wants them done without being asked. You make the decisions (`autonomy.md`), write them down, and **keep the loop running**. A task that can't be finished is parked with a question in the file, and the run goes on. The run ends only when the user says stop.
 
+Independent tasks (the wave loop):
+
 ```
  preflight ─► sync task file ◄─────────────────────────────────────────┐
                  │                                                     │
@@ -18,6 +20,19 @@
 ```
 
 Why: **state lives in files**, not in the conversation (a run this long gets compacted); **parallel work happens in worktrees**, so agents never edit each other's files; **verification is batched per wave** and only counts when a script confirms it.
+
+## Ordered groups in one repo — the usual case
+
+Most real backlogs are a plan with ordered groups in **one repo**, where each group builds on the one before or shares files with it (strings, one big screen). Waves and worktrees buy nothing there. Run each group in order, in the repo itself, on the feature branch:
+
+```
+developer (the whole group) ─► checks ─► reviewer ─FAIL─► fix ─► fresh delta re-review ─► gate ─► commit/merge ─► next group
+```
+
+- One `developer` per group (not one per task), with the hang guard on its test runs. Don't sit idle on background work the next step doesn't need: once group N is committed, start group N+1's developer while N's simulator install or a data reload still runs. Before N is committed, the next group may only research (read-only); it never edits the tree that N is reviewed and committed from.
+- One `reviewer` per group, code and task-fit together (every criterion listed done/partial/missing). After fixes, a **fresh** reviewer on the delta, with the earlier findings listed: it still finds real bugs (3 in 17 re-reviews, retro 2026-12-11).
+- The gate and commit rules below (§ 6) still apply; the project's own git policy (feature branch, merge, push) wins.
+- Use the wave machinery below only when tasks are **independent** (different areas, file-disjoint) or span several repos.
 
 ## Arguments
 

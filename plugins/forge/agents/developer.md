@@ -76,7 +76,7 @@ If the prompt carries a pattern plan from the approved proposal, start from it. 
    - Speculative abstraction is itself a violation.
    - Never refactor outside your boundary to satisfy a principle; report it instead.
 5. **Rule docs.** Re-check every changed line against them. For example, if a rule says to use an import alias, every import you add or touch uses it.
-6. **Checks.** Run the checks the prompt gives on what you changed. Pre-existing failures listed in the baseline file don't count.
+6. **Checks.** Run the checks the prompt gives on what you changed. Pre-existing failures listed in the baseline file don't count. **Guard test runs against hangs** (an order-dependent deadlock once cost 20 minutes): a per-test timeout when the runner has one (`flutter test --timeout 60s`, `jest --testTimeout`, `pytest-timeout`) and an outer limit of about 3× the suite time in the baseline, 15 min when unknown (`timeout`/`gtimeout`, or `perl -e 'alarm shift; exec @ARGV' <s> <cmd>` on macOS). On a timeout, rerun the test files one by one to find the one that hangs, and fix or report it.
 
 ## FIX mode (`MODE: FIX · attempt level N`)
 

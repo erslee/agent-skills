@@ -37,6 +37,7 @@ const DEV_SCHEMA = {
     checks: { type: 'array', items: CHECK },
     decisions: { type: 'array', items: DECISION },
     question: STR,
+    tree: STR,
     proposals: STRS,
     error: STR,
     summary: STR,
@@ -332,7 +333,7 @@ function implementPrompt(t) {
   ].filter(Boolean).join('\n')
 }
 
-function fixPrompt(owner, items, level, cwd, exclusive) {
+function fixPrompt(owner, items, level, cwd, exclusive, full) {
   const mine = filesOf(owner)
   const others = Object.entries(S.owners).filter(([, id]) => id !== owner).map(([f, id]) => `${f} (${id})`)
   const prev = items.flatMap(f => (S.fixLog[f.key] || []).map(p => `- ${f.id} attempt ${p.attempt}: root cause "${p.rootCause || '?'}", change "${p.change || '?'}" — did not resolve it`))
@@ -352,9 +353,13 @@ function fixPrompt(owner, items, level, cwd, exclusive) {
     level >= LADDER ? 'This is the last attempt before the run stops. Step back: if the finding means the approach or the plan is wrong, fix the approach rather than patching the symptom, and say so in the summary.' : null,
     exclusive && mine.length ? `Files you own in this round: ${mine.join(', ')}` : null,
     exclusive && others.length ? `Files owned by parallel fixers (do NOT edit them; if your fix needs one, mark that finding BLOCKED and put the exact change needed in "needs"): ${others.join(', ')}` : null,
-    `Afterwards run the checks on what you changed: ${checksText()}. Report one entry per finding id in "findings".`,
+    full
+      ? `Afterwards run the full checks on the whole repo, in order, each even if an earlier one fails: ${[CHK.format && `format: \`${CHK.format}\``, checksText()].filter(Boolean).join(' · ')}. ${HANG} Report one entry per command in "checks" (result pass only with no failure outside the baseline${CHK.baseline ? ` ${CHK.baseline}` : ''}), then print the tree snapshot into "tree": \`bash ${A.skillDir}/scripts/tree_snapshot.sh ${cwd}\`. You are the only fixer this round, so no separate checks agent runs after you: report honestly. Report one entry per finding id in "findings".`
+      : `Afterwards run the checks on what you changed: ${checksText()}. Report one entry per finding id in "findings".`,
   ].filter(Boolean).join('\n')
 }
+
+const HANG = `Test runs can hang (an order-dependent deadlock cost 20 min once). Give the test command a per-test timeout when the runner has one (flutter test --timeout 60s, jest --testTimeout, pytest-timeout) and an outer limit of about 3× the suite time in the baseline (15 min when unknown): \`timeout\`/\`gtimeout <s> <cmd>\`, or \`perl -e 'alarm shift; exec @ARGV' <s> <cmd>\` on macOS. On a timeout, rerun the test files one by one to find the one that hangs and report it as a failure in that file.`
 
 function checksPrompt(cwd) {
   const steps = [
@@ -368,6 +373,7 @@ function checksPrompt(cwd) {
     GUARD,
     steps.length ? `Run, in order, each even if an earlier one fails:\n${steps.join('\n')}` : 'No check commands are configured: run none.',
     CHK.baseline ? `Compare every failure with the baseline file ${CHK.baseline}. Report in "failures" ONLY failures that are not in the baseline (same check, same file and same message ignoring line numbers).` : 'There is no baseline: report every failure.',
+    HANG,
     'Use file paths relative to the repo root. Keep messages to the first line of each error.',
     `Finally print the tree snapshot and put it in "tree": \`bash ${A.skillDir}/scripts/tree_snapshot.sh ${cwd}\``,
     'pass = true only when "failures" is empty.',
@@ -571,13 +577,13 @@ async function checksLoop(cwd, label, sink) {
   }
 }
 
-async function fixGroup(owner, items, cwd, exclusive) {
+async function fixGroup(owner, items, cwd, exclusive, full) {
   const level = Math.max(...items.map(f => S.attempts[f.key] || 1))
   const codexOk = !!(C.codex && !S.codexDown)
   const viaCodex = level >= LADDER ? codexOk && C.implementer !== 'codex' : codexOk && C.implementer === 'codex'
   const effort = level >= LADDER ? (viaCodex ? 'xhigh' : 'max') : level === 2 ? bump(EFF.fix) : EFF.fix
   if (level >= 2) log(`fix ${owner}: escalating to level ${level}${viaCodex ? ' (Codex)' : ` (effort ${effort})`}`)
-  return developer(fixPrompt(owner, items, level, cwd, exclusive), effort, `fix:${owner}:L${level}`, 'Fix', cwd, viaCodex, 'fix')
+  return developer(fixPrompt(owner, items, level, cwd, exclusive, full), effort, `fix:${owner}:L${level}`, 'Fix', cwd, viaCodex, 'fix')
 }
 
 function recordFix(r, items, owner, cwd) {
@@ -598,8 +604,9 @@ function recordFix(r, items, owner, cwd) {
   return blocked
 }
 
-async function fixRound(found, cwd, sink) {
+async function fixRound(found, cwd, sink, trust) {
   phase('Fix')
+  S.fixGreen = null
   S.cycles.fixRounds++
   const counted = {}
   found.forEach(f => {
@@ -610,7 +617,11 @@ async function fixRound(found, cwd, sink) {
   for (const f of found) { const o = ownerOf(f.file, worktreeMode ? cwd : null); (groups[o] = groups[o] || []).push(f) }
   const owners = Object.keys(groups)
   const exclusive = owners.length > 1
-  const res = await parallel(owners.map(o => () => fixGroup(o, groups[o], cwd, exclusive)))
+  const full = !!trust && owners.length === 1
+  const res = await parallel(owners.map(o => () => fixGroup(o, groups[o], cwd, exclusive, full)))
+  const nCmd = [CHK.format, CHK.typecheck, CHK.lint, CHK.test].filter(Boolean).length
+  const r0 = res[0]
+  if (full && r0 && r0.status === 'FIXED' && r0.tree && nCmd && (r0.checks || []).length >= nCmd && r0.checks.every(c => c.result === 'pass')) S.fixGreen = r0.tree
   let leftover = []
   for (let i = 0; i < owners.length; i++) {
     const r = res[i]
@@ -735,9 +746,22 @@ async function verifyLoop() {
     S.history.push(sig)
     const uiOnly = blocking.filter(f => f.lane === 'ui' && f.title === 'ui check incomplete')
     const toFix = blocking.filter(f => !uiOnly.includes(f))
-    if (toFix.length && !(await fixRound(toFix, A.repo))) return false
-    if (toFix.length && !(await checksLoop(A.repo, `after-fix-${round}`))) return false
+    if (toFix.length && !(await fixRound(toFix, A.repo, undefined, true))) return false
+    if (toFix.length && !trustFixer() && !(await checksLoop(A.repo, `after-fix-${round}`))) return false
   }
+}
+
+// A single fixer that ran every check green and reported the tree replaces the separate checks agent.
+// It may have left some findings BLOCKED or DISMISSED: the next verify round re-reviews the tree.
+// The commit gate reruns the checks anyway; parallel fixers still get a checks agent.
+function trustFixer() {
+  const t = S.fixGreen
+  S.fixGreen = null
+  if (!t) return false
+  S.tree = t
+  S.lastChecks = { tree: t, pass: true, failures: [], fromFixer: true }
+  log('checks: the single fixer ran every check green; no separate checks agent')
+  return true
 }
 
 async function simplifyStage() {
